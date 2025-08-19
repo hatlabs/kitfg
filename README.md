@@ -26,4 +26,4 @@ Make sure you have enabled the Python scripting API in th KiCad settings. Then, 
 kitfg example_config.toml output
 ```
 
-This will generate STEP files in the `output` directory. You can inspect the generated files in a 3D viewer like FreeCAD or 3D printing software.
+This will generate STEP files in the `output` directory. You can inspect the generated files in a 3D viewer like FreeCAD or any 3D printing software.

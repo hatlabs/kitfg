@@ -75,8 +75,8 @@ class PlateAlignmentPins(BaseModel):
 
 class TesterBoard(BaseModel):
     offset_mm: float
-    diameter_mm: float
-    screw_hole_diameter_mm: float
+    pillar_diameter_mm: float
+    pillar_screw_hole_diameter_mm: float
     mount_pillar_type: str
     mount_pillar_locations: List[Location]
 
