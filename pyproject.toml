@@ -3,7 +3,7 @@ authors = [{ name = "Matti Airas", email = "matti.airas@hatlabs.fi" }]
 name = "kitfg"
 requires-python = ">= 3.11"
 version = "0.2.0"
-dependencies = [ "kicad-python>=0.4.0", "build123d>=0.9.1,<0.10", "breakneck>=0.3.0,<0.4",
+dependencies = [ "kicad-python>=0.4.0", "build123d>=0.9.1,<0.10", "breakneck>=0.3.0,<0.4", "KicadModTree>=1.1.0",
 ]
 
 [project.scripts]

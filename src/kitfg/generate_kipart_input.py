@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Set, Tuple
 import kipy
 import kipy.board_types as kbt
 from kipy.board import Board
+from KicadModTree import *
 
 import kitfg.kitfg as kf
 
@@ -111,10 +112,11 @@ class PinData:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate KiCad symbol from open PCB using KiPart"
+        description="Generate KiCad symbol CSV and footprint from open PCB"
     )
     parser.add_argument(
-        "output", type=pathlib.Path, help="Path to the output CSV file for KiPart"
+        "output_base", type=pathlib.Path, 
+        help="Base path for output files (will generate .csv and .kicad_mod files)"
     )
     parser.add_argument(
         "--symbol-name",
@@ -124,7 +126,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--print-pins",
         action="store_true",
-        help="Print extracted pins to stdout instead of generating CSV",
+        help="Print extracted pins to stdout instead of generating files",
     )
     return parser.parse_args()
 
@@ -380,6 +382,84 @@ def write_kipart_csv(pins: List[PinData], symbol_name: str, output_path: pathlib
             csvfile.write(",".join(data_parts) + "\n")
 
 
+def write_kicad_footprint(pins: List[PinData], symbol_name: str, output_path: pathlib.Path, board: Board):
+    """Write footprint data to a .kicad_mod file using KicadModTree."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    
+    # Create footprint
+    footprint = Footprint(symbol_name)
+    footprint.setDescription(f"Test fixture footprint for {symbol_name}")
+    footprint.setTags("test fixture dut")
+    
+    # Extract board outline from Edge.Cuts layer
+    try:
+        board_outline = kf.get_edge(board)
+        
+        # Convert shapely LinearRing to KicadModTree polygons
+        coords = list(board_outline.coords)
+        
+        # Add board outline to F.Fab layer as line segments
+        if len(coords) > 2:
+            # Create line segments from outline coordinates
+            outline_points = coords[:-1]  # Remove duplicate last point
+            for i in range(len(outline_points)):
+                start_point = outline_points[i]
+                end_point = outline_points[(i + 1) % len(outline_points)]
+                # Invert Y coordinates for KiCad coordinate system
+                footprint.append(Line(
+                    start=[start_point[0], -start_point[1]],
+                    end=[end_point[0], -end_point[1]],
+                    layer='F.Fab',
+                    width=0.1
+                ))
+    except Exception as e:
+        print(f"Warning: Could not extract board outline: {e}")
+    
+    # Add reference and value text
+    footprint.append(Text(type='reference', text='REF**', at=[0, -3], layer='F.SilkS'))
+    footprint.append(Text(type='value', text=symbol_name, at=[0, 3], layer='F.Fab'))
+    
+    # THT pad specifications: 1.0mm drill, 1.6mm copper diameter
+    pad_drill = 1.0
+    pad_size = 1.6
+    
+    for pin in pins:
+        # Convert position from mm to KiCad units and create pad
+        pos_x, pos_y = pin.position
+        
+        pad = Pad(
+            number=pin.pin_number,
+            type=Pad.TYPE_THT, 
+            shape=Pad.SHAPE_CIRCLE,
+            at=[pos_x, pos_y],
+            size=[pad_size, pad_size],
+            drill=pad_drill,
+            layers=Pad.LAYERS_THT
+        )
+        
+        footprint.append(pad)
+    
+    # Add courtyard (rough bounding box around all pads with margin)
+    if pins:
+        min_x = min(pin.position[0] for pin in pins) - 2
+        max_x = max(pin.position[0] for pin in pins) + 2
+        min_y = min(pin.position[1] for pin in pins) - 2
+        max_y = max(pin.position[1] for pin in pins) + 2
+        
+        # Create courtyard rectangle
+        footprint.append(RectLine(
+            start=[min_x, min_y], 
+            end=[max_x, max_y], 
+            layer='F.CrtYd', 
+            width=0.05
+        ))
+    
+    # Write to file
+    file_handler = KicadFileHandler(footprint)
+    with open(output_path, 'w') as f:
+        f.write(file_handler.serialize())
+
+
 def print_pins(pins: List[PinData]):
     """Print extracted pins to stdout in a readable format."""
     if not pins:
@@ -438,12 +518,25 @@ def main():
             for sheet_key, unit_name in sheet_mapping.items():
                 print(f"  {unit_name}: {sheet_key}")
     else:
-        print(f"Writing {len(pins)} pins to CSV for KiPart: {args.output}")
-        print(f"Symbol name: {symbol_name}")
-        print(f"Units: {list(sheet_mapping.values())}")
-        write_kipart_csv(pins, symbol_name, args.output)
-        print("CSV file created! Use KiPart to generate the symbol:")
-        print(f"  kipart {args.output}")
+        # Generate output file paths
+        csv_path = args.output_base.with_suffix('.csv')
+        footprint_path = args.output_base.with_suffix('.kicad_mod')
+        
+        print(f"Generating files for {len(pins)} pins:")
+        print(f"  CSV for KiPart: {csv_path}")
+        print(f"  Footprint: {footprint_path}")
+        print(f"  Symbol name: {symbol_name}")
+        print(f"  Units: {list(sheet_mapping.values())}")
+        
+        # Write both files
+        write_kipart_csv(pins, symbol_name, csv_path)
+        write_kicad_footprint(pins, symbol_name, footprint_path, board)
+        
+        print("\nFiles created!")
+        print("Next steps:")
+        print(f"1. Edit {csv_path} to customize unit names and pin assignments")
+        print(f"2. Generate symbol: kipart {csv_path}")
+        print(f"3. Use footprint {footprint_path} in your test jig schematic")
 
     return 0
 

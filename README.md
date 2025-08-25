@@ -28,9 +28,9 @@ kitfg example_config.toml output
 
 This will generate STEP files in the `output` directory. You can inspect the generated files in a 3D viewer like FreeCAD or any 3D printing software.
 
-## KiCad Symbol Generation
+## KiCad Symbol and Footprint Generation
 
-KiTFG also includes a tool to generate multi-unit KiCad symbols from your PCB using [KiPart](https://github.com/xesscorp/KiPart). This creates schematic symbols representing your DUT (Device Under Test) for designing test jig fixture schematics, where a HALSPA tester board connects to the DUT through planned jumper wiring and additional circuitry.
+KiTFG includes a tool to generate both multi-unit KiCad symbols and matching footprints from your PCB. This creates the components needed for designing test jig fixture schematics, where a HALSPA tester board connects to the DUT (Device Under Test) through planned jumper wiring and additional circuitry.
 
 ### Prerequisites
 
@@ -40,39 +40,51 @@ KiTFG also includes a tool to generate multi-unit KiCad symbols from your PCB us
 
 ### Basic Usage
 
-Generate a CSV file suitable for KiPart:
+Generate both a CSV file for KiPart and a matching footprint:
 
 ```shell
-generate-kipart-input output.csv
+generate-kipart-input my_pcb
 ```
 
-Copy and customize the generated CSV for your specific needs:
+This creates two files:
+- `my_pcb.csv` - KiPart-compatible symbol data
+- `my_pcb.kicad_mod` - Footprint with THT pads (1.0mm drill, 1.6mm copper) at each test point location
 
-```shell
-cp output.csv my_pcb_symbol.csv
-# Edit my_pcb_symbol.csv as needed
-```
+### Creating the Complete Workflow
 
-Then use KiPart to create the symbol:
+1. **Generate the base files:**
+   ```shell
+   generate-kipart-input my_dut
+   ```
 
-```shell
-kipart my_pcb_symbol.csv
-```
+2. **Customize the symbol data:**
+   ```shell
+   cp my_dut.csv my_dut_customized.csv
+   # Edit my_dut_customized.csv as needed
+   ```
 
-This will create a `.kicad_sym` file containing a multi-unit symbol for use in test jig fixture schematics.
+3. **Generate the symbol:**
+   ```shell
+   kipart my_dut_customized.csv
+   ```
+
+4. **Use in your test jig schematic:**
+   - Import the generated `.kicad_sym` file into your symbol library
+   - Add the `.kicad_mod` footprint to your footprint library
+   - Design your test fixture schematic using both components
 
 ### Advanced Options
 
 Specify a custom symbol name:
 
 ```shell
-generate-kipart-input output.csv --symbol-name "MyCustomPCB"
+generate-kipart-input my_pcb --symbol-name "MyCustomPCB"
 ```
 
-Preview the extracted pins without generating a file:
+Preview the extracted pins without generating files:
 
 ```shell
-generate-kipart-input output.csv --print-pins
+generate-kipart-input my_pcb --print-pins
 ```
 
 ### Customizing the Generated CSV
@@ -107,6 +119,17 @@ The tool generates a KiPart-compatible CSV with the following initial features:
 - **Automatic pin classification**: Pins are classified as input, output, bidirectional, or power based on net name patterns
 - **Pin positioning**: Power pins on top/bottom, signals on left, with intelligent grouping
 
+### Footprint Details
+
+The generated `.kicad_mod` footprint includes:
+- **Round THT pads**: 1.0mm drill diameter, 1.6mm copper diameter
+- **Exact positioning**: Pads placed at the precise locations of testable pads from your PCB
+- **Pin numbering**: Matches the symbol pin numbering for consistency
+- **Board outline**: PCB outline from Edge.Cuts layer replicated on F.Fab layer for visual reference
+- **Courtyard**: Automatic bounding box around all pads with 2mm margin
+
+This footprint represents the physical interface points on your DUT for test probe connections, complete with the actual PCB shape for proper placement visualization.
+
 ### How It Works
 
-The tool extracts all testable pads from your PCB, groups them by hierarchical sheet path, and creates a structured symbol representation. It uses the same pad extraction logic as the test fixture generator, ensuring consistency between your test fixtures and schematic symbols.
+The tool extracts all testable pads from your PCB, groups them by hierarchical sheet path, and creates both a structured symbol representation and a matching physical footprint. It uses the same pad extraction logic as the test fixture generator, ensuring complete consistency between your test fixtures, schematic symbols, and physical footprints.
