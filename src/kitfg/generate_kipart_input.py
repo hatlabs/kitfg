@@ -169,30 +169,28 @@ def build_uuid_mappings(
 
     # Collect unique sheet paths and UUIDs
     for pad, footprint in pad_footprint_pairs:
-        sheet_key: str = extract_sheet_path_key(footprint)
+        sheet_key = extract_sheet_path_key(footprint)
         unique_sheet_paths.add(sheet_key)
 
-        uuids: List[str] = extract_uuids_from_sheet_key(sheet_key)
+        uuids = extract_uuids_from_sheet_key(sheet_key)
         all_uuids.update(uuids)
 
     # Create global UUID-to-number mapping
-    sorted_uuids: List[str] = sorted(all_uuids)
-    uuid_to_number: Dict[str, int] = {
-        uuid: i + 1 for i, uuid in enumerate(sorted_uuids)
-    }
+    sorted_uuids = sorted(all_uuids)
+    uuid_to_number = {uuid: i + 1 for i, uuid in enumerate(sorted_uuids)}
 
     # Build sheet-to-unit mappings
-    sheet_mapping: Dict[str, str] = {}
-    sheet_uuid_mapping: Dict[str, str] = {}
+    sheet_mapping = {}
+    sheet_uuid_mapping = {}
 
     for sheet_key in sorted(unique_sheet_paths):
         if sheet_key == "root":
             unit_name = "Unit-root"
             sheet_uuid_mapping[sheet_key] = "root"
         else:
-            uuids: List[str] = extract_uuids_from_sheet_key(sheet_key)
+            uuids = extract_uuids_from_sheet_key(sheet_key)
             if uuids:
-                hex_numbers: List[str] = [
+                hex_numbers = [
                     f"{uuid_to_number[uuid]:02x}"
                     for uuid in uuids
                     if uuid in uuid_to_number
@@ -231,14 +229,16 @@ def get_footprint_name(footprint: kbt.FootprintInstance) -> str:
 def create_pin_name(
     footprint_ref: str, net_name: str, pad_name: str, pin_number: int
 ) -> str:
-    """Create a pin name in REF:NET format."""
+    """Create a pin name in REF:NET format with spaces replaced by underscores."""
     if not footprint_ref:
         footprint_ref = f"Unknown_{pin_number}"
 
     if not net_name or net_name == "No Net":
         net_name = pad_name or f"Pin_{pin_number}"
 
-    return f"{footprint_ref}:{net_name}"
+    # Replace spaces with underscores to make pin names KiPart-compatible
+    pin_name = f"{footprint_ref}:{net_name}"
+    return pin_name.replace(" ", "_")
 
 
 def extract_pcb_pins(
@@ -246,9 +246,7 @@ def extract_pcb_pins(
 ) -> Tuple[List[PinData], Dict[str, str], Dict[str, str]]:
     """Extract pin data from the PCB using the common kitfg functions."""
     print("Extracting pads with footprint information...")
-    pad_footprint_pairs: List[Tuple[Any, Any]] = (
-        kf.get_all_testable_pads_with_footprints(board)
-    )
+    pad_footprint_pairs = kf.get_all_testable_pads_with_footprints(board)
 
     if not pad_footprint_pairs:
         print("No testable pads found")
@@ -263,15 +261,15 @@ def extract_pcb_pins(
     print(f"Found {len(sheet_mapping)} unique sheets: {list(sheet_mapping.values())}")
 
     # Extract pin data
-    pins: List[PinData] = []
+    pins = []
     for i, (pad, footprint) in enumerate(pad_footprint_pairs, 1):
         pad_info = kf.extract_pad_info(pad, footprint)
-        footprint_name: str = get_footprint_name(footprint)
-        sheet_key: str = extract_sheet_path_key(footprint)
-        unit_name: str = sheet_mapping.get(sheet_key, "Unit-unknown")
+        footprint_name = get_footprint_name(footprint)
+        sheet_key = extract_sheet_path_key(footprint)
+        unit_name = sheet_mapping.get(sheet_key, "Unit-unknown")
 
-        footprint_ref: str = get_footprint_reference(footprint)
-        pin_name: str = create_pin_name(
+        footprint_ref = get_footprint_reference(footprint)
+        pin_name = create_pin_name(
             footprint_ref, pad_info.net_name, pad_info.pad_name, i
         )
 
@@ -340,29 +338,19 @@ def write_kipart_csv(pins: List[PinData], symbol_name: str, output_path: pathlib
     # Sort pins by unit name for better organization
     sorted_pins = sorted(pins, key=lambda p: p.sheet_path)
 
-    headers = ["Unit", "Pin", "Ref", "Net", "Name", "Side", "Type", "Footprint"]
+    headers = ["Unit", "Pin", "Name", "Side", "Type"]
     rows = []
 
     for pin in sorted_pins:
         pin_type = classify_pin_type(pin.net_name)
         pin_side = classify_pin_side(pin.net_name)
 
-        # Extract Ref and Net from the pin name (REF:NET format)
-        ref_part, net_part = (
-            pin.pin_name.split(":", 1) if ":" in pin.pin_name else (pin.pin_name, "")
-        )
-
-        footprint_name = pin.footprint_name
-
         row = [
             pin.sheet_path,
             str(pin.pin_number),
-            ref_part,
-            net_part,
             pin.pin_name,
             pin_side,
             pin_type,
-            footprint_name,
         ]
         rows.append(row)
 

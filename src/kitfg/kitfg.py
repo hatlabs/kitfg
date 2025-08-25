@@ -7,8 +7,8 @@ import kipy.board
 import kipy.board_types as kbt
 import shapely
 import shapely.geometry as sg
-from kipy.board import BoardLayer as BL
 from kipy.geometry import Vector2
+from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import PadType
 
 import kitfg.config as kfc
