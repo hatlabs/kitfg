@@ -340,7 +340,7 @@ def write_kipart_csv(pins: List[PinData], symbol_name: str, output_path: pathlib
     # Sort pins by unit name for better organization
     sorted_pins = sorted(pins, key=lambda p: p.sheet_path)
 
-    headers = ["Unit", "Pin", "Name", "Side", "Type"]
+    headers = ["Unit", "Name", "Pin", "Side", "Type", "Hidden"]
     rows = []
 
     for pin in sorted_pins:
@@ -349,10 +349,11 @@ def write_kipart_csv(pins: List[PinData], symbol_name: str, output_path: pathlib
 
         row = [
             pin.sheet_path,
-            str(pin.pin_number),
             pin.pin_name,
+            str(pin.pin_number),
             pin_side,
             pin_type,
+            "",  # Hidden column - always empty
         ]
         rows.append(row)
 
