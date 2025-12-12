@@ -510,6 +510,9 @@ def write_kipart_csv(
             else:
                 hidden = "Y"  # Subsequent pins are hidden
 
+        # Replace spaces with underscores for KiPart compatibility
+        display_name = display_name.replace(" ", "_")
+
         row = [
             pin.sheet_path,
             display_name,
