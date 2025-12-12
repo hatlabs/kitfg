@@ -1,13 +1,14 @@
 import argparse
 import ast
 import pathlib
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Set, Tuple
 
 import kipy
 import kipy.board_types as kbt
-from kipy.board import Board
 from KicadModTree import *
+from kipy.board import Board
 
 import kitfg.kitfg as kf
 
@@ -150,6 +151,34 @@ def clean_uuid_string(uuid_str: str) -> str:
     return " ".join(cleaned.split())
 
 
+def natural_sort_key(pin_name: str) -> Tuple:
+    """
+    Generate a sort key for natural sorting of pin names.
+
+    Pin names are in format "REF:NET" where REF is like "TP9", "U12", "C100".
+    This function extracts the reference prefix (letters) and number,
+    sorting the number numerically so TP9 < TP10 < TP96.
+    """
+    # Split on first colon to separate reference from net name
+    if ":" in pin_name:
+        ref_part, net_part = pin_name.split(":", 1)
+    else:
+        ref_part = pin_name
+        net_part = ""
+
+    # Extract letter prefix and numeric suffix from reference
+    # e.g., "TP96" -> ("TP", 96), "U12" -> ("U", 12), "C100" -> ("C", 100)
+    match = re.match(r"([A-Za-z]+)(\d+)(.*)", ref_part)
+    if match:
+        prefix = match.group(1)
+        number = int(match.group(2))
+        suffix = match.group(3)  # Any remaining characters after the number
+        return (prefix, number, suffix, net_part)
+    else:
+        # Fallback: sort as plain string if pattern doesn't match
+        return (ref_part, 0, "", net_part)
+
+
 def extract_sheet_path_key(footprint: Any) -> str:
     """Extract sheet path key from a footprint."""
     if not (
@@ -275,29 +304,49 @@ def extract_pcb_pins(
     )
     print(f"Found {len(sheet_mapping)} unique sheets: {list(sheet_mapping.values())}")
 
-    # Extract pin data
-    pins = []
-    for i, (pad, footprint) in enumerate(pad_footprint_pairs, 1):
+    # First pass: collect all pin data without final numbering
+    # Use a temporary list of tuples (pin_name, pad_name, net_name, position, pad_type, unit_name, sheet_uuids, footprint_name)
+    raw_pins = []
+    for pad, footprint in pad_footprint_pairs:
         pad_info = kf.extract_pad_info(pad, footprint)
         footprint_name = get_footprint_name(footprint)
         sheet_key = extract_sheet_path_key(footprint)
         unit_name = sheet_mapping.get(sheet_key, "Unit-unknown")
 
         footprint_ref = get_footprint_reference(footprint)
+        # Create pin_name with placeholder for pin_number (not used in name generation anyway)
         pin_name = create_pin_name(
-            footprint_ref, pad_info.net_name, pad_info.pad_name, i
+            footprint_ref, pad_info.net_name, pad_info.pad_name, 0
         )
 
+        raw_pins.append({
+            "pin_name": pin_name,
+            "pad_name": pad_info.pad_name,
+            "net_name": pad_info.net_name,
+            "position": pad_info.position_mm,
+            "pad_type": pad_info.pad_type,
+            "unit_name": unit_name,
+            "sheet_uuids": sheet_uuid_mapping.get(sheet_key, ""),
+            "footprint_name": footprint_name,
+        })
+
+    # Sort by pin_name for stable, reproducible numbering
+    # Use natural sort so TP9 < TP10 < TP96 (numeric ordering for reference numbers)
+    raw_pins.sort(key=lambda p: natural_sort_key(p["pin_name"]))
+
+    # Second pass: create PinData with sequential numbering based on sorted order
+    pins = []
+    for i, raw in enumerate(raw_pins, 1):
         pin_data = PinData(
             pin_number=i,
-            pad_name=pad_info.pad_name or f"Pad_{i}",
-            pin_name=pin_name,
-            net_name=pad_info.net_name,
-            position=pad_info.position_mm,
-            pad_type=pad_info.pad_type,
-            sheet_path=unit_name,
-            sheet_uuids=sheet_uuid_mapping.get(sheet_key, ""),
-            footprint_name=footprint_name,
+            pad_name=raw["pad_name"] or f"Pad_{i}",
+            pin_name=raw["pin_name"],
+            net_name=raw["net_name"],
+            position=raw["position"],
+            pad_type=raw["pad_type"],
+            sheet_path=raw["unit_name"],
+            sheet_uuids=raw["sheet_uuids"],
+            footprint_name=raw["footprint_name"],
         )
         pins.append(pin_data)
 
@@ -350,13 +399,11 @@ def write_kipart_csv(pins: List[PinData], symbol_name: str, output_path: pathlib
     """Write pin data to a CSV file suitable for KiPart multi-unit format."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Sort pins by unit name for better organization
-    sorted_pins = sorted(pins, key=lambda p: p.sheet_path)
-
+    # Keep pins in their existing order (sorted by pin_name for stable numbering)
     headers = ["Unit", "Name", "Pin", "Side", "Type", "Hidden"]
     rows = []
 
-    for pin in sorted_pins:
+    for pin in pins:
         pin_type = classify_pin_type(pin.net_name)
         pin_side = classify_pin_side(pin.net_name)
 
@@ -406,19 +453,19 @@ def write_kicad_footprint(
 ):
     """Write footprint data to a .kicad_mod file using KicadModTree."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    
+
     # Create footprint
     footprint = Footprint(symbol_name)
     footprint.setDescription(f"Test fixture footprint for {symbol_name}")
     footprint.setTags("test fixture dut")
-    
+
     # Extract board outline from Edge.Cuts layer
     try:
         board_outline = kf.get_edge(board)
-        
+
         # Convert shapely LinearRing to KicadModTree polygons
         coords = list(board_outline.coords)
-        
+
         # Add board outline to F.Fab layer as line segments
         if len(coords) > 2:
             # Create line segments from outline coordinates
@@ -427,53 +474,54 @@ def write_kicad_footprint(
                 start_point = outline_points[i]
                 end_point = outline_points[(i + 1) % len(outline_points)]
                 # Invert Y coordinates for KiCad coordinate system
-                footprint.append(Line(
-                    start=[start_point[0], -start_point[1]],
-                    end=[end_point[0], -end_point[1]],
-                    layer='F.Fab',
-                    width=0.1
-                ))
+                footprint.append(
+                    Line(
+                        start=[start_point[0], -start_point[1]],
+                        end=[end_point[0], -end_point[1]],
+                        layer="F.Fab",
+                        width=0.1,
+                    )
+                )
     except Exception as e:
         print(f"Warning: Could not extract board outline: {e}")
-    
+
     # Add reference and value text
-    footprint.append(Text(type='reference', text='REF**', at=[0, -3], layer='F.SilkS'))
-    footprint.append(Text(type='value', text=symbol_name, at=[0, 3], layer='F.Fab'))
-    
+    footprint.append(Text(type="reference", text="REF**", at=[0, -3], layer="F.SilkS"))
+    footprint.append(Text(type="value", text=symbol_name, at=[0, 3], layer="F.Fab"))
+
     for pin in pins:
         # Convert position from mm to KiCad units and create pad
         pos_x, pos_y = pin.position
-        
+
         pad = Pad(
             number=pin.pin_number,
-            type=Pad.TYPE_THT, 
+            type=Pad.TYPE_THT,
             shape=Pad.SHAPE_CIRCLE,
             at=[pos_x, pos_y],
             size=[pad_size, pad_size],
             drill=pad_drill,
-            layers=Pad.LAYERS_THT
+            layers=Pad.LAYERS_THT,
         )
-        
+
         footprint.append(pad)
-    
+
     # Add courtyard (rough bounding box around all pads with margin)
     if pins:
         min_x = min(pin.position[0] for pin in pins) - 2
         max_x = max(pin.position[0] for pin in pins) + 2
         min_y = min(pin.position[1] for pin in pins) - 2
         max_y = max(pin.position[1] for pin in pins) + 2
-        
+
         # Create courtyard rectangle
-        footprint.append(RectLine(
-            start=[min_x, min_y], 
-            end=[max_x, max_y], 
-            layer='F.CrtYd', 
-            width=0.05
-        ))
-    
+        footprint.append(
+            RectLine(
+                start=[min_x, min_y], end=[max_x, max_y], layer="F.CrtYd", width=0.05
+            )
+        )
+
     # Write to file
     file_handler = KicadFileHandler(footprint)
-    with open(output_path, 'w') as f:
+    with open(output_path, "w") as f:
         f.write(file_handler.serialize())
 
 
@@ -553,7 +601,7 @@ def main():
         write_kicad_footprint(
             pins, symbol_name, footprint_path, board, args.pad_drill, args.pad_size
         )
-        
+
         print("\nFiles created!")
         print("Next steps:")
         print(f"1. Edit {csv_path} to customize unit names and pin assignments")
