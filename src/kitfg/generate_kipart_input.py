@@ -338,7 +338,10 @@ def extract_pcb_pins(
 
     # Sort by pin_name for stable, reproducible numbering
     # Use natural sort so TP9 < TP10 < TP96 (numeric ordering for reference numbers)
-    raw_pins.sort(key=lambda p: natural_sort_key(p["pin_name"]))
+    # Also sort by power priority: voltage rails first, regular pins middle, GND last
+    raw_pins.sort(
+        key=lambda p: (get_power_sort_priority(p["net_name"]), natural_sort_key(p["pin_name"]))
+    )
 
     # Second pass: create PinData with sequential numbering based on sorted order
     pins = []
@@ -422,6 +425,31 @@ def is_clusterable_power_net(net_name: str) -> bool:
         return True
 
     return False
+
+
+def get_power_sort_priority(net_name: str) -> int:
+    """Get sort priority for power nets.
+
+    Returns:
+    - 0: Voltage rails (+nV patterns) - sorted first
+    - 1: Regular pins - sorted in middle
+    - 2: Ground nets - sorted last
+    """
+    if not net_name:
+        return 1
+
+    net_lower = net_name.lower()
+
+    # GND nets go last
+    if any(pattern in net_lower for pattern in GROUND_PATTERNS):
+        return 2
+
+    # Voltage rails go first
+    if net_name.startswith("+") and "v" in net_lower:
+        return 0
+
+    # Everything else in the middle
+    return 1
 
 
 def write_kipart_csv(
