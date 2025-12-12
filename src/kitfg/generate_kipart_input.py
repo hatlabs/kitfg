@@ -410,27 +410,60 @@ def classify_pin_side(net_name: str) -> str:
     return "left"
 
 
+def get_net_leaf_name(net_name: str) -> str:
+    """Extract the leaf name from a hierarchical net path.
+
+    For '/Power/Buck/GND' returns 'GND'.
+    For 'GND' returns 'GND'.
+    """
+    if "/" in net_name:
+        return net_name.rsplit("/", 1)[-1]
+    return net_name
+
+
+def is_ground_net(net_name: str) -> bool:
+    """Check if net is a ground net using strict matching.
+
+    Matches leaf names like: GND, AGND, DGND, GND1, VSS, AVSS, etc.
+    Does NOT match: FVSS, ENABLE_GND, etc.
+    """
+    leaf = get_net_leaf_name(net_name).lower()
+
+    # Check for exact matches or common prefixed variants
+    for pattern in GROUND_PATTERNS:
+        # Exact match
+        if leaf == pattern:
+            return True
+        # Match with common prefixes (a, d, p, s for analog/digital/power/signal)
+        if len(leaf) == len(pattern) + 1 and leaf[1:] == pattern and leaf[0] in "adps":
+            return True
+        # Match with numeric suffix (gnd1, gnd2, etc.)
+        if leaf.startswith(pattern) and leaf[len(pattern):].isdigit():
+            return True
+
+    return False
+
+
+def is_voltage_rail(net_name: str) -> bool:
+    """Check if net is a voltage rail.
+
+    Matches: +3V3, +5V, +12V, +1V8, etc.
+    """
+    leaf = get_net_leaf_name(net_name)
+    return leaf.startswith("+") and "v" in leaf.lower()
+
+
 def is_clusterable_power_net(net_name: str) -> bool:
     """Check if a net is a power/ground net that should be clustered.
 
     Matches:
-    - GND, AGND, DGND, etc. (ground patterns)
+    - GND, AGND, DGND, etc. (ground patterns) - strict matching
     - +3V3, +5V, +12V, +1V8, etc. (voltage rails starting with +)
     """
     if not net_name:
         return False
 
-    net_lower = net_name.lower()
-
-    # Check ground patterns
-    if any(pattern in net_lower for pattern in GROUND_PATTERNS):
-        return True
-
-    # Check for +nV patterns (e.g., +3V3, +5V, +12V, +1V8)
-    if net_name.startswith("+") and "v" in net_lower:
-        return True
-
-    return False
+    return is_ground_net(net_name) or is_voltage_rail(net_name)
 
 
 def get_power_sort_priority(net_name: str) -> int:
@@ -444,15 +477,13 @@ def get_power_sort_priority(net_name: str) -> int:
     if not net_name:
         return 1
 
-    net_lower = net_name.lower()
+    # Voltage rails go first
+    if is_voltage_rail(net_name):
+        return 0
 
     # GND nets go last
-    if any(pattern in net_lower for pattern in GROUND_PATTERNS):
+    if is_ground_net(net_name):
         return 2
-
-    # Voltage rails go first
-    if net_name.startswith("+") and "v" in net_lower:
-        return 0
 
     # Everything else in the middle
     return 1
