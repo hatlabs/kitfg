@@ -142,6 +142,12 @@ def parse_args() -> argparse.Namespace:
         default=1.6,
         help="Pad copper diameter in mm (default: 1.6)",
     )
+    parser.add_argument(
+        "--cluster-power",
+        action="store_true",
+        help="Cluster power pins sharing the same net (GND, +nV, etc.) - "
+        "removes REF: prefix and hides all but the first pin per net",
+    )
     return parser.parse_args()
 
 
@@ -395,7 +401,32 @@ def classify_pin_side(net_name: str) -> str:
     return "left"
 
 
-def write_kipart_csv(pins: List[PinData], symbol_name: str, output_path: pathlib.Path):
+def is_clusterable_power_net(net_name: str) -> bool:
+    """Check if a net is a power/ground net that should be clustered.
+
+    Matches:
+    - GND, AGND, DGND, etc. (ground patterns)
+    - +3V3, +5V, +12V, +1V8, etc. (voltage rails starting with +)
+    """
+    if not net_name:
+        return False
+
+    net_lower = net_name.lower()
+
+    # Check ground patterns
+    if any(pattern in net_lower for pattern in GROUND_PATTERNS):
+        return True
+
+    # Check for +nV patterns (e.g., +3V3, +5V, +12V, +1V8)
+    if net_name.startswith("+") and "v" in net_lower:
+        return True
+
+    return False
+
+
+def write_kipart_csv(
+    pins: List[PinData], symbol_name: str, output_path: pathlib.Path, cluster_power: bool = False
+):
     """Write pin data to a CSV file suitable for KiPart multi-unit format."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -403,17 +434,35 @@ def write_kipart_csv(pins: List[PinData], symbol_name: str, output_path: pathlib
     headers = ["Unit", "Name", "Pin", "Side", "Type", "Hidden"]
     rows = []
 
+    # Track seen power nets for clustering (key: net_name, value: True if first seen)
+    seen_power_nets: Dict[str, bool] = {}
+
     for pin in pins:
         pin_type = classify_pin_type(pin.net_name)
         pin_side = classify_pin_side(pin.net_name)
 
+        # Determine display name and hidden status
+        display_name = pin.pin_name
+        hidden = ""
+
+        if cluster_power and is_clusterable_power_net(pin.net_name):
+            # Use just the net name (without REF: prefix)
+            display_name = pin.net_name
+
+            # Check if this is the first pin for this power net
+            if pin.net_name not in seen_power_nets:
+                seen_power_nets[pin.net_name] = True
+                hidden = ""  # First pin is visible
+            else:
+                hidden = "Y"  # Subsequent pins are hidden
+
         row = [
             pin.sheet_path,
-            pin.pin_name,
+            display_name,
             str(pin.pin_number),
             pin_side,
             pin_type,
-            "",  # Hidden column - always empty
+            hidden,
         ]
         rows.append(row)
 
@@ -597,7 +646,7 @@ def main():
         print(f"  Units: {list(sheet_mapping.values())}")
 
         # Write both files
-        write_kipart_csv(pins, symbol_name, csv_path)
+        write_kipart_csv(pins, symbol_name, csv_path, args.cluster_power)
         write_kicad_footprint(
             pins, symbol_name, footprint_path, board, args.pad_drill, args.pad_size
         )
