@@ -115,8 +115,9 @@ def parse_args() -> argparse.Namespace:
         description="Generate KiCad symbol CSV and footprint from open PCB"
     )
     parser.add_argument(
-        "output_base", type=pathlib.Path, 
-        help="Base path for output files (will generate .csv and .kicad_mod files)"
+        "output_base",
+        type=pathlib.Path,
+        help="Base path for output files (will generate .csv and .kicad_mod files)",
     )
     parser.add_argument(
         "--symbol-name",
@@ -127,6 +128,18 @@ def parse_args() -> argparse.Namespace:
         "--print-pins",
         action="store_true",
         help="Print extracted pins to stdout instead of generating files",
+    )
+    parser.add_argument(
+        "--pad-drill",
+        type=float,
+        default=1.0,
+        help="Pad drill diameter in mm (default: 1.0)",
+    )
+    parser.add_argument(
+        "--pad-size",
+        type=float,
+        default=1.6,
+        help="Pad copper diameter in mm (default: 1.6)",
     )
     return parser.parse_args()
 
@@ -383,7 +396,14 @@ def write_kipart_csv(pins: List[PinData], symbol_name: str, output_path: pathlib
             csvfile.write(",".join(data_parts) + "\n")
 
 
-def write_kicad_footprint(pins: List[PinData], symbol_name: str, output_path: pathlib.Path, board: Board):
+def write_kicad_footprint(
+    pins: List[PinData],
+    symbol_name: str,
+    output_path: pathlib.Path,
+    board: Board,
+    pad_drill: float = 1.0,
+    pad_size: float = 1.6,
+):
     """Write footprint data to a .kicad_mod file using KicadModTree."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     
@@ -419,10 +439,6 @@ def write_kicad_footprint(pins: List[PinData], symbol_name: str, output_path: pa
     # Add reference and value text
     footprint.append(Text(type='reference', text='REF**', at=[0, -3], layer='F.SilkS'))
     footprint.append(Text(type='value', text=symbol_name, at=[0, 3], layer='F.Fab'))
-    
-    # THT pad specifications: 1.0mm drill, 1.6mm copper diameter
-    pad_drill = 1.0
-    pad_size = 1.6
     
     for pin in pins:
         # Convert position from mm to KiCad units and create pad
@@ -520,18 +536,23 @@ def main():
                 print(f"  {unit_name}: {sheet_key}")
     else:
         # Generate output file paths
-        csv_path = args.output_base.with_suffix('.csv')
-        footprint_path = args.output_base.with_suffix('.kicad_mod')
-        
+        # Use parent / (name + suffix) to avoid treating version numbers like .0 as extensions
+        csv_path = args.output_base.parent / (args.output_base.name + ".csv")
+        footprint_path = args.output_base.parent / (
+            args.output_base.name + ".kicad_mod"
+        )
+
         print(f"Generating files for {len(pins)} pins:")
         print(f"  CSV for KiPart: {csv_path}")
         print(f"  Footprint: {footprint_path}")
         print(f"  Symbol name: {symbol_name}")
         print(f"  Units: {list(sheet_mapping.values())}")
-        
+
         # Write both files
         write_kipart_csv(pins, symbol_name, csv_path)
-        write_kicad_footprint(pins, symbol_name, footprint_path, board)
+        write_kicad_footprint(
+            pins, symbol_name, footprint_path, board, args.pad_drill, args.pad_size
+        )
         
         print("\nFiles created!")
         print("Next steps:")
