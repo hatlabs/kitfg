@@ -422,26 +422,15 @@ def get_net_leaf_name(net_name: str) -> str:
 
 
 def is_ground_net(net_name: str) -> bool:
-    """Check if net is a ground net using strict matching.
+    """Check if net is a ground net.
 
-    Matches leaf names like: GND, AGND, DGND, GND1, VSS, AVSS, etc.
-    Does NOT match: FVSS, ENABLE_GND, etc.
+    Matches leaf names starting with: GND, VSS, AGND, etc.
+    Does NOT match: FVSS, ENABLE_GND (pattern not at start of leaf name).
     """
     leaf = get_net_leaf_name(net_name).lower()
 
-    # Check for exact matches or common prefixed variants
-    for pattern in GROUND_PATTERNS:
-        # Exact match
-        if leaf == pattern:
-            return True
-        # Match with common prefixes (a, d, p, s for analog/digital/power/signal)
-        if len(leaf) == len(pattern) + 1 and leaf[1:] == pattern and leaf[0] in "adps":
-            return True
-        # Match with numeric suffix (gnd1, gnd2, etc.)
-        if leaf.startswith(pattern) and leaf[len(pattern):].isdigit():
-            return True
-
-    return False
+    # Match if leaf starts with any ground pattern
+    return any(leaf.startswith(pattern) for pattern in GROUND_PATTERNS)
 
 
 def is_voltage_rail(net_name: str) -> bool:
