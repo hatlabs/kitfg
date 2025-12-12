@@ -339,8 +339,13 @@ def extract_pcb_pins(
     # Sort by pin_name for stable, reproducible numbering
     # Use natural sort so TP9 < TP10 < TP96 (numeric ordering for reference numbers)
     # Also sort by power priority: voltage rails first, regular pins middle, GND last
+    # Within each power group, sort by net name to keep same nets together
     raw_pins.sort(
-        key=lambda p: (get_power_sort_priority(p["net_name"]), natural_sort_key(p["pin_name"]))
+        key=lambda p: (
+            get_power_sort_priority(p["net_name"]),
+            p["net_name"],
+            natural_sort_key(p["pin_name"]),
+        )
     )
 
     # Second pass: create PinData with sequential numbering based on sorted order
