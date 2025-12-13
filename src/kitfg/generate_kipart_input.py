@@ -611,20 +611,6 @@ def write_kicad_footprint(
 
         footprint.append(pad)
 
-    # Add courtyard (rough bounding box around all pads with margin)
-    if pins:
-        min_x = min(pin.position[0] for pin in pins) - 2
-        max_x = max(pin.position[0] for pin in pins) + 2
-        min_y = min(pin.position[1] for pin in pins) - 2
-        max_y = max(pin.position[1] for pin in pins) + 2
-
-        # Create courtyard rectangle
-        footprint.append(
-            RectLine(
-                start=[min_x, min_y], end=[max_x, max_y], layer="F.CrtYd", width=0.05
-            )
-        )
-
     # Write to file
     file_handler = KicadFileHandler(footprint)
     with open(output_path, "w") as f:
