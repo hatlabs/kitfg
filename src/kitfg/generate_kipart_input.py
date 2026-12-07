@@ -13,32 +13,6 @@ from kipy.board import Board
 import kitfg.kitfg as kf
 
 # Pin classification patterns
-POWER_PATTERNS = [
-    "+",
-    "vcc",
-    "vdd",
-    "vbat",
-    "vin",
-    "vbus",
-    "v+",
-    "power",
-    "3v3",
-    "3.3v",
-    "5v",
-    "12v",
-    "24v",
-    "1.8v",
-    "2.5v",
-    "1.05v",
-    "vref",
-    "avcc",
-    "dvdd",
-    "vana",
-    "vdig",
-    "vcap",
-    "vscap",
-]
-
 GROUND_PATTERNS = [
     "gnd",
     "ground",
@@ -369,42 +343,36 @@ def extract_pcb_pins(
 
 
 def classify_pin_type(net_name: str) -> str:
-    """Determine pin type based on net name patterns."""
+    """Determine pin type from the leaf of the net name."""
     if not net_name:
         return "unspecified"
 
-    net_lower = net_name.lower()
-
-    # Check each pattern type in order of specificity
-    if any(pattern in net_lower for pattern in GROUND_PATTERNS):
+    if is_ground_net(net_name) or is_voltage_rail(net_name):
         return "power_in"  # Ground is considered power input in KiCad
 
-    if any(pattern in net_lower for pattern in POWER_PATTERNS):
-        return "power_in"
+    leaf = get_net_leaf_name(net_name).lower()
 
-    if any(pattern in net_lower for pattern in BIDIRECTIONAL_PATTERNS):
+    if any(pattern in leaf for pattern in BIDIRECTIONAL_PATTERNS):
         return "bidirectional"
 
-    if any(pattern in net_lower for pattern in OUTPUT_PATTERNS):
+    if any(pattern in leaf for pattern in OUTPUT_PATTERNS):
         return "output"
 
-    if any(pattern in net_lower for pattern in INPUT_PATTERNS):
+    if any(pattern in leaf for pattern in INPUT_PATTERNS):
         return "input"
 
     return "unspecified"
 
 
 def classify_pin_side(net_name: str) -> str:
-    """Determine pin side based on net name patterns."""
+    """Determine pin side: voltage rails on top, ground at the bottom."""
     if not net_name:
         return "left"
 
-    net_lower = net_name.lower()
-
-    if any(pattern in net_lower for pattern in POWER_PATTERNS):
+    if is_voltage_rail(net_name):
         return "top"
 
-    if any(pattern in net_lower for pattern in GROUND_PATTERNS):
+    if is_ground_net(net_name):
         return "bottom"
 
     return "left"

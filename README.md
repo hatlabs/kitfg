@@ -116,8 +116,8 @@ The tool generates a KiPart-compatible CSV with the following initial features:
 
 - **Multi-unit symbols**: Each hierarchical sheet becomes a symbol unit with UUID-based naming (e.g., `Unit-0a:07`)
 - **Smart pin naming**: Uses `REF:NET` format (footprint reference + net name) with spaces replaced by underscores
-- **Automatic pin classification**: Pins are classified as input, output, bidirectional, or power based on net name patterns
-- **Pin positioning**: Power pins on top/bottom, signals on left, with intelligent grouping
+- **Automatic pin classification**: Pins are classified as input, output, bidirectional, or power from the last segment of the net name (`/Power/EN` is classified as `EN`)
+- **Pin positioning**: Voltage rails (`+3V3`, `+5V`) on top, ground nets on the bottom, signals on the left
 
 ### Footprint Details
 
