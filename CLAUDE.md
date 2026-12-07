@@ -29,7 +29,8 @@ generate-kipart-input output/dut --symbol-name "MyPCB"
 #   --print-pins           print the extracted pins instead of writing files
 #   --pad-drill MM         footprint pad drill diameter (default 1.0)
 #   --pad-size MM          footprint pad copper diameter (default 1.6)
-#   --cluster-power        hide all but the first pin of each power net
+#   --cluster-power        hide all but the first pin of each power net; hidden pins
+#                          join same-named global nets, so never use it for DUT parts
 kipart output/dut.csv -o output/dut.kicad_sym
 
 # Carry hand edits (graphics, pin positions) from an old symbol onto a regenerated one

@@ -119,8 +119,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--cluster-power",
         action="store_true",
-        help="Cluster power pins sharing the same net (GND, +nV, etc.) - "
-        "removes REF: prefix and hides all but the first pin per net",
+        help="Name power pins (GND, +nV, etc.) by net and hide all but the first "
+        "pin per net. Hidden power_in pins join the global net of the same name, "
+        "so use this only for parts whose rails are meant to join the adapter's "
+        "same-named nets; leave it off for DUT parts",
     )
     return parser.parse_args()
 

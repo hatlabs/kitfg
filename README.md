@@ -81,6 +81,14 @@ Specify a custom symbol name:
 generate-kipart-input my_pcb --symbol-name "MyCustomPCB"
 ```
 
+Name power pins by their net and hide all but the first pin of each power net:
+
+```shell
+generate-kipart-input my_pcb --cluster-power
+```
+
+KiCad connects hidden `power_in` pins to the global net of the same name, not to the visible pin's wire. A DUT rail named `+5V` would then be joined to the adapter's own `+5V` around any switch or current limiter, with no ERC or DRC error. Use this option only for parts whose rails are meant to join the adapter's same-named nets; leave it off for DUT parts.
+
 Preview the extracted pins without generating files:
 
 ```shell
