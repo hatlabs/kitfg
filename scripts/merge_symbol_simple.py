@@ -241,20 +241,6 @@ def replace_graphics_in_symbol(new_symbol_block, old_graphics):
             else:
                 break
 
-        # Insert old rectangles after unit_name
-        unit_pos = result.find("(unit_name")
-        if unit_pos != -1:
-            end_pos = result.find("\n", unit_pos)
-            if end_pos != -1:
-                for rect in old_graphics["rectangles"]:
-                    # Clean up formatting
-                    rect_lines = rect.split("\n")
-                    formatted_rect = "\n      " + "\n\t\t\t\t".join(
-                        line.strip() for line in rect_lines if line.strip()
-                    )
-                    result = result[:end_pos] + formatted_rect + result[end_pos:]
-                    end_pos = result.find("\n", end_pos + len(formatted_rect))
-
     # Replace texts - similar approach
     if old_graphics["texts"]:
         # Remove existing text elements
@@ -295,32 +281,19 @@ def replace_graphics_in_symbol(new_symbol_block, old_graphics):
             else:
                 break
 
-        # Insert old texts after rectangles or unit_name
-        insertion_point = -1
-        for rect in old_graphics["rectangles"]:
-            pos = result.find(rect.split("\n")[0])  # Find first line of rectangle
-            if pos != -1:
-                insertion_point = result.find("\n", pos + len(rect))
-                break
-
-        if insertion_point == -1:
-            unit_pos = result.find("(unit_name")
-            if unit_pos != -1:
-                insertion_point = result.find("\n", unit_pos)
-
+    # Insert old rectangles, then old texts, directly after unit_name
+    unit_pos = result.find("(unit_name")
+    if unit_pos != -1:
+        insertion_point = result.find("\n", unit_pos)
         if insertion_point != -1:
-            for text in old_graphics["texts"]:
-                # Clean up formatting
-                text_lines = text.split("\n")
-                formatted_text = "\n      " + "\n\t\t\t\t".join(
-                    line.strip() for line in text_lines if line.strip()
+            inserted = "".join(
+                "\n      "
+                + "\n\t\t\t\t".join(
+                    line.strip() for line in element.split("\n") if line.strip()
                 )
-                result = (
-                    result[:insertion_point] + formatted_text + result[insertion_point:]
-                )
-                insertion_point = result.find(
-                    "\n", insertion_point + len(formatted_text)
-                )
+                for element in old_graphics["rectangles"] + old_graphics["texts"]
+            )
+            result = result[:insertion_point] + inserted + result[insertion_point:]
 
     # Update pin positions while keeping new pin numbers
     if old_graphics["pins"]:
@@ -396,44 +369,33 @@ def replace_graphics_in_symbol(new_symbol_block, old_graphics):
                     result = result[:start_pos] + updated_pin + result[end_pos:]
 
                 elif len(old_pins_with_name) > 1:
-                    # Multiple pins with same name: match by relative position
-                    # Get Y positions of pins with this name in both old and new
-                    old_y_positions = []
-                    for old_pin in old_pins_with_name:
-                        y_match = re.search(r"\(at\s+[^\s]+\s+([^\s]+)", old_pin)
-                        if y_match:
-                            old_y_positions.append((float(y_match.group(1)), old_pin))
-
-                    new_pins_with_name = [p for p in new_pins_data if p[1] == pin_name]
-                    new_y_positions = []
-                    for np, _, _, _, _ in new_pins_with_name:
-                        y_match = re.search(r"\(at\s+[^\s]+\s+([^\s]+)", np)
-                        if y_match:
-                            new_y_positions.append(float(y_match.group(1)))
-
-                    # Sort both by Y position
-                    old_y_positions.sort()
-                    new_y_positions.sort()
-
-                    # Find current pin's Y position
-                    current_y_match = re.search(r"\(at\s+[^\s]+\s+([^\s]+)", new_pin)
-                    if current_y_match:
-                        current_y = float(current_y_match.group(1))
-                        # Find index in sorted new Y positions
-                        try:
-                            y_index = new_y_positions.index(current_y)
-                            if y_index < len(old_y_positions):
-                                # Use corresponding old pin
-                                old_pin = old_y_positions[y_index][1]
-                                updated_pin = update_pin_position(new_pin, old_pin)
-                                result = (
-                                    result[:start_pos] + updated_pin + result[end_pos:]
-                                )
-                        except ValueError:
-                            # Y position not found, skip this pin
-                            pass
+                    # Multiple pins with same name: pair visible with visible and
+                    # hidden with hidden, each by rank in (x, y) order
+                    old_sorted = sorted(old_pins_with_name, key=pin_sort_key)
+                    new_sorted = sorted(
+                        (p for p in new_pins_data if p[1] == pin_name),
+                        key=lambda p: pin_sort_key(p[0]),
+                    )
+                    rank = next(
+                        i for i, p in enumerate(new_sorted) if p[3] == start_pos
+                    )
+                    if rank < len(old_sorted):
+                        updated_pin = update_pin_position(new_pin, old_sorted[rank])
+                        result = result[:start_pos] + updated_pin + result[end_pos:]
 
     return result
+
+
+def pin_xy(pin_text):
+    """Return the (x, y) position of a pin."""
+    at_match = re.search(r"\(at\s+([^\s)]+)\s+([^\s)]+)", pin_text)
+    return float(at_match.group(1)), float(at_match.group(2))
+
+
+def pin_sort_key(pin_text):
+    """Order pins visible first, then by (x, y)."""
+    hidden = re.search(r"\(hide(\s+yes)?\)|\shide[\s)]", pin_text) is not None
+    return (hidden, *pin_xy(pin_text))
 
 
 def update_pin_position(new_pin, old_pin):
@@ -481,6 +443,15 @@ def main():
     print("Extracting symbols from new file...")
     new_symbols = extract_symbols(new_content)
     print(f"Found {len(new_symbols)} new units: {list(new_symbols.keys())}")
+
+    for path, symbols in ((old_file, old_symbols), (new_file, new_symbols)):
+        if not symbols:
+            print(
+                f"Error: no units with a unit_name found in {path}; "
+                "only multi-unit symbols can be merged",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
     # Process each new symbol
     result_content = new_content
