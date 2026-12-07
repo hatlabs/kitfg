@@ -24,10 +24,18 @@ pip install -e .
 # Test fixture generation
 kitfg example_config.toml output
 
-# KiCad symbol generation
-generate-kicad-symbol output/symbol.kicad_sym --symbol-name "MyPCB" --library-name "MyLibrary"
+# DUT symbol input and footprint generation (writes output/dut.csv and output/dut.kicad_mod)
+generate-kipart-input output/dut --symbol-name "MyPCB"
+#   --print-pins           print the extracted pins instead of writing files
+#   --pad-drill MM         footprint pad drill diameter (default 1.0)
+#   --pad-size MM          footprint pad copper diameter (default 1.6)
+#   --cluster-power        hide all but the first pin of each power net
+kipart output/dut.csv -o output/dut.kicad_sym
 
-# Both tools require:
+# Carry hand edits (graphics, pin positions) from an old symbol onto a regenerated one
+python scripts/merge_symbol_simple.py old.kicad_sym new.kicad_sym merged.kicad_sym
+
+# kitfg and generate-kipart-input require:
 # - KiCad PCB Editor to be open with the target project
 # - Python scripting API enabled in KiCad settings
 # - TestFixture.pretty footprint library added to KiCad (for kitfg only)
@@ -43,7 +51,7 @@ pip install -e .
 
 ## Architecture
 
-The codebase is organized into five main modules:
+The codebase is organized into four main modules:
 
 ### `cli.py` (Entry Point)
 - Command-line interface handling
@@ -65,12 +73,18 @@ The codebase is organized into five main modules:
   - `render_plates()`: Generates 3D plate models with holes and embossing
   - `render_pressure_pin()` / `render_tester_board_mounts()`: Creates fixture components
 
-### `generate_kicad_symbol.py` (Symbol Generation)
-- Extracts PCB data for KiCad symbol generation
-- Key functions (skeleton implementation):
-  - `extract_pcb_data()`: Extracts footprints, nets, connectors from PCB
-  - `generate_symbol_data()`: Creates symbol data structure with pins and graphics
-  - `write_kicad_symbol()`: Outputs .kicad_sym file format
+### `generate_kipart_input.py` (DUT Symbol and Footprint Generation)
+- Entry point of `generate-kipart-input`: turns the open board into a KiPart CSV and a matching `.kicad_mod` footprint for a test-jig DUT part
+- Key functions:
+  - `extract_pcb_pins()`: Collects testable pads via `kitfg.get_all_testable_pads_with_footprints()` and numbers pins in sorted order (voltage rails first, GND last, then by pin name)
+  - `build_uuid_mappings()`: Maps hierarchical sheet paths to symbol unit names (`Unit-root`, `Unit-0a:07`)
+  - `classify_pin_type()` / `classify_pin_side()`: Derive KiPart pin type and side from the net name
+  - `write_kipart_csv()`: Writes the multi-unit KiPart CSV, optionally clustering power pins
+  - `write_kicad_footprint()`: Writes THT pads at the pad positions plus the board outline on F.Fab
+
+### `scripts/merge_symbol_simple.py` (Symbol Merge)
+- Standalone script, not part of the package
+- Copies rectangles, texts and pin positions from an old multi-unit symbol onto a regenerated one, matching units by unit name and pins by name, while keeping the new pin numbers
 
 ### Dependencies
 - **KiCad Integration**: Uses `kipy` (kicad-python) for KiCad API access
