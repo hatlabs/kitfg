@@ -1,5 +1,5 @@
 [project]
-name = "HALPI2"
+name = "Example PCB"
 auto-annotate = true
 test_point_auto_annotation_type = "TestFixture_P75"
 tht_pad_auto_annotation_type = "TestFixture_P75"
@@ -22,8 +22,8 @@ pressure_pin_screw_hole_diameter_mm = 2.9
 
 [tester_board]
 offset_mm = 31.0
-diameter_mm = 12.0
-screw_hole_diameter_mm = 2.9
+pillar_diameter_mm = 12.0
+pillar_screw_hole_diameter_mm = 2.9
 mount_pillar_type = "TestFixture_TesterBoardMountPillar_10.0mm"
 mount_pillar_locations = [
     { x_mm = -90.17, y_mm = -68.58 },
@@ -71,5 +71,15 @@ mount_pillar_locations = [
 "TestFixture_TesterBoardMountPillar_10.0mm" = [
     { type = "CounterboreHole", diameter_mm = 3.2, counterbore_diameter_mm = 6.0, counterbore_depth_mm = 4.0 },
     { type = "None" },
+    { type = "None" }
+]
+"TestFixture_PlateB_MountingHole_3.5mm" = [
+    { type = "SimpleHole", diameter_mm = 5.2 },
+    { type = "SimpleHole", diameter_mm = 3.5 },
+    { type = "None" }
+]
+"TestFixture_PlateB_MountingHole_5.5mm" = [
+    { type = "SimpleHole", diameter_mm = 6.5 },
+    { type = "SimpleHole", diameter_mm = 5.5 },
     { type = "None" }
 ]

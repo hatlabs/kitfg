@@ -1,4 +1,5 @@
-from collections import defaultdict
+from collections import defaultdict, namedtuple
+from dataclasses import dataclass
 
 import breakneck.conversions as bnc
 import build123d as bd
@@ -7,10 +8,17 @@ import kipy.board
 import kipy.board_types as kbt
 import shapely
 import shapely.geometry as sg
-from kipy.board import BoardLayer as BL
-from loguru import logger
+from kipy.geometry import Vector2
+from kipy.proto.board.board_types_pb2 import BoardLayer as BL
+from kipy.proto.board.board_types_pb2 import PadType
 
 import kitfg.config as kfc
+
+# Pin data structure for symbol generation
+PinInfo = namedtuple(
+    "PinInfo",
+    ["pad_name", "net_name", "clean_net_name", "position_mm", "pad_type", "sheet_path"],
+)
 
 
 def get_annotation_footprints(board: kipy.board.Board) -> list[kbt.FootprintInstance]:
@@ -39,7 +47,7 @@ def get_test_point_smd_pads(board: kipy.board.Board) -> list[kbt.Pad]:
         pad
         for fp in test_point_footprints
         for pad in fp.definition.pads
-        if pad.pad_type == kbt.PadType.PT_SMD
+        if pad.pad_type == PadType.PT_SMD
     ]
 
     return pads
@@ -63,7 +71,7 @@ def get_tht_pads(board: kipy.board.Board) -> list[kbt.Pad]:
     for fp in footprints:
         try:
             for pad in fp.definition.pads:
-                if pad.pad_type == kbt.PadType.PT_PTH:
+                if pad.pad_type == PadType.PT_PTH:
                     pads.append(pad)
         except ValueError:
             # kicad-python throws a ValueError if the footprint has no pads
@@ -96,6 +104,174 @@ def get_unannotated(
     return unannotated_pads
 
 
+def extract_pad_info(
+    pad: kbt.Pad, footprint: kbt.FootprintInstance | None = None
+) -> PinInfo:
+    """
+    Extract detailed information from a pad object.
+
+    Args:
+        pad: A kipy.board_types.Pad object
+        footprint: The parent FootprintInstance (optional, for sheet path info)
+
+    Returns:
+        PinInfo: Named tuple with pad name, net name, clean net name, position, type, and sheet path
+    """
+    # Get pad name/number from footprint
+    pad_name = pad.number if hasattr(pad, "number") and pad.number else ""
+
+    # Get net name with safe checking
+    net_name = "No Net"  # default
+    if hasattr(pad, "net") and pad.net:
+        if hasattr(pad.net, "name") and pad.net.name:
+            net_name = pad.net.name
+
+    # Clean up net name for better readability - remove path prefixes
+    clean_net_name = net_name
+    if net_name != "No Net" and "/" in net_name:
+        clean_net_name = net_name.split("/")[-1]  # Take last part after final slash
+
+    # Determine pad type
+    pad_type = (
+        "SMD" if hasattr(pad, "pad_type") and pad.pad_type == PadType.PT_SMD else "THT"
+    )
+
+    # Get position (convert from nm to mm)
+    pos = pad.position
+    position_mm = (pos.x / 1e6, pos.y / 1e6)
+
+    # Get sheet path if footprint is provided
+    sheet_path = ""
+    if footprint and hasattr(footprint, "sheet_path"):
+        sheet_path = footprint.sheet_path or ""
+
+    return PinInfo(
+        pad_name=pad_name,
+        net_name=net_name,
+        clean_net_name=clean_net_name,
+        position_mm=position_mm,
+        pad_type=pad_type,
+        sheet_path=sheet_path,
+    )
+
+
+def get_all_testable_pads(board: kipy.board.Board) -> list[kbt.Pad]:
+    """
+    Get all pads that could be used for testing (test points + unannotated THT pads).
+    This combines the logic used by both kitfg and symbol generation.
+
+    Args:
+        board: The KiCad board object
+
+    Returns:
+        list[kbt.Pad]: All testable pads (unannotated test points and THT pads)
+    """
+    # Get annotation footprints to filter out already annotated pads
+    annotation_footprints = get_annotation_footprints(board)
+
+    # Get test point SMD pads (bottom side)
+    test_point_pads = get_test_point_smd_pads(board)
+    unannotated_test_pads = get_unannotated(test_point_pads, annotation_footprints)
+
+    # Get THT pads
+    tht_pads = get_tht_pads(board)
+    unannotated_tht_pads = get_unannotated(tht_pads, annotation_footprints)
+
+    # Combine all pads
+    return unannotated_test_pads + unannotated_tht_pads
+
+
+@dataclass(frozen=True)
+class PadSelection:
+    """Criteria restricting which pads count as testable.
+
+    side: keep only PTH pads of footprints on this copper layer; None keeps both.
+    test_points: include SMD pads of B.Cu TestPoint_ footprints.
+    min_drill_mm: drop PTH pads whose smaller drill dimension is below this.
+    """
+
+    side: BL.ValueType | None = None
+    test_points: bool = True
+    min_drill_mm: float = 0.0
+
+
+def is_selected_pad(
+    pad: kbt.Pad, footprint: kbt.FootprintInstance, selection: PadSelection
+) -> bool:
+    """Decide whether a pad of a non-annotation footprint is testable."""
+    if pad.pad_type == PadType.PT_SMD:
+        return (
+            selection.test_points
+            and footprint.definition.id.name.startswith("TestPoint_")
+            and footprint.layer == BL.BL_B_Cu
+        )
+
+    if pad.pad_type != PadType.PT_PTH:
+        return False
+
+    if selection.side is not None and footprint.layer != selection.side:
+        return False
+
+    drill = pad.padstack.drill.diameter
+    return min(drill.x, drill.y) >= selection.min_drill_mm * 1e6
+
+
+def get_all_testable_pads_with_footprints(
+    board: kipy.board.Board,
+    selection: PadSelection = PadSelection(),
+) -> list[tuple[kbt.Pad, kbt.FootprintInstance]]:
+    """
+    Get all pads that could be used for testing along with their parent footprints.
+    This enables access to schematic sheet information via footprint.sheet_path.
+
+    Args:
+        board: The KiCad board object
+        selection: Criteria restricting which pads are included
+
+    Returns:
+        list[tuple[kbt.Pad, kbt.FootprintInstance]]: Tuples of (pad, footprint) for all testable pads
+    """
+    pad_footprint_pairs = []
+
+    # Get annotation footprints to filter out already annotated pads
+    annotation_footprints = get_annotation_footprints(board)
+
+    # Get all footprints
+    all_footprints = board.get_footprints()
+
+    for footprint in all_footprints:
+        # Skip TestFixture_ footprints (they're annotations)
+        if footprint.definition.id.name.startswith("TestFixture_"):
+            continue
+
+        # Skip mounting holes
+        if footprint.definition.id.name.startswith("MountingHole_"):
+            continue
+
+        # Process pads in this footprint
+        try:
+            for pad in footprint.definition.pads:
+                if is_selected_pad(pad, footprint, selection):
+                    # Check if this pad is unannotated (not close to any TestFixture_ footprint)
+                    pad_pos_nm = pad.position
+                    is_unannotated = True
+                    for annotation in annotation_footprints:
+                        annotation_pos_nm = annotation.position
+                        distance = (annotation_pos_nm - pad_pos_nm).length()
+                        if distance < 1.0 * 1e6:  # 1mm radius in nm
+                            is_unannotated = False
+                            break
+
+                    if is_unannotated:
+                        pad_footprint_pairs.append((pad, footprint))
+
+        except ValueError:
+            # kicad-python throws a ValueError if the footprint has no pads
+            pass
+
+    return pad_footprint_pairs
+
+
 def get_edge(board: kipy.board.Board) -> sg.LinearRing:
     edge_shapes = [
         shape for shape in board.get_shapes() if shape.layer == BL.BL_Edge_Cuts
@@ -117,11 +293,11 @@ def get_edge(board: kipy.board.Board) -> sg.LinearRing:
 
 def get_annotation_positions(
     annotation_footprints: list[kbt.FootprintInstance],
-) -> defaultdict[str, list[kbt.Vector2]]:
+) -> defaultdict[str, list[Vector2]]:
     """
     Return the positions of the annotation footprints, grouped by annotation type.
     """
-    annotation_positions: defaultdict[str, list[kbt.Vector2]] = defaultdict(list)
+    annotation_positions: defaultdict[str, list[Vector2]] = defaultdict(list)
 
     for annotation in annotation_footprints:
         annotation_type = annotation.definition.id.name
@@ -132,7 +308,7 @@ def get_annotation_positions(
 
 def render_plates(
     config: kfc.Config,
-    annotation_positions: defaultdict[str, list[kbt.Vector2]],
+    annotation_positions: defaultdict[str, list[Vector2]],
     outline: sg.LinearRing,
 ) -> list[bd.Compound]:
     plates: list[bd.Compound] = []
@@ -274,9 +450,6 @@ def apply_operation(plate, locations, operation, plate_thickness):
     if operation is None:
         return plate
     if isinstance(operation, kfc.CounterboreHole):
-        logger.debug(
-            f"Adding counterbore hole with diameter {operation.diameter_mm} and counterbore parameters {(operation.counterbore_diameter_mm, operation.counterbore_depth_mm, plate_thickness)}"
-        )
         plate -= locations * bd.CounterBoreHole(
             radius=operation.diameter_mm / 2,
             counter_bore_radius=operation.counterbore_diameter_mm / 2,
@@ -301,11 +474,11 @@ def render_tester_board_mounts(config: kfc.Config) -> bd.Compound:
 
     part = bd.Part()
     part += bd.Cylinder(
-        radius=config.tester_board.diameter_mm / 2,
+        radius=config.tester_board.pillar_diameter_mm / 2,
         height=config.tester_board.offset_mm,
     )
     part -= bd.Cylinder(
-        radius=config.tester_board.screw_hole_diameter_mm / 2,
+        radius=config.tester_board.pillar_screw_hole_diameter_mm / 2,
         height=config.tester_board.offset_mm,
     )
 
