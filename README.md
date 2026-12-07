@@ -126,7 +126,6 @@ The generated `.kicad_mod` footprint includes:
 - **Exact positioning**: Pads placed at the precise locations of testable pads from your PCB
 - **Pin numbering**: Matches the symbol pin numbering for consistency
 - **Board outline**: PCB outline from Edge.Cuts layer replicated on F.Fab layer for visual reference
-- **Courtyard**: Automatic bounding box around all pads with 2mm margin
 
 This footprint represents the physical interface points on your DUT for test probe connections, complete with the actual PCB shape for proper placement visualization.
 
