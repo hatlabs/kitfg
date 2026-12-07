@@ -22,6 +22,7 @@ channels = ["conda-forge"]
 platforms = ["osx-arm64"]
 
 [tool.pixi.tasks]
+test = "python -m pytest"
 
 [tool.pixi.dependencies]
 shapely = ">=2.1.0,<3"
@@ -31,6 +32,7 @@ toml = ">=0.10.2,<0.11"
 pydantic = ">=2.11.3,<3"
 numpy = ">=2.2.6,<3"
 libgfortran = ">=14.2.0,<15"
+pytest = ">=9.2.0,<10"
 
 [tool.setuptools.packages.find]
 where = ["src"]
