@@ -40,7 +40,7 @@ def fake_board(monkeypatch: pytest.MonkeyPatch):
             (make_pad(net, float(i)), make_footprint(ref))
             for i, (ref, net) in enumerate(pads)
         ]
-        monkeypatch.setattr(kf, "get_all_testable_pads_with_footprints", lambda board: pairs)
+        monkeypatch.setattr(kf, "get_all_testable_pads_with_footprints", lambda board, selection=None: pairs)
         monkeypatch.setattr(kf, "extract_pad_info", lambda pad, footprint: pad)
         monkeypatch.setattr(
             kf, "get_edge", lambda board: sg.LinearRing([(0, 0), (10, 0), (10, 5), (0, 5)])

@@ -95,6 +95,24 @@ Preview the extracted pins without generating files:
 generate-kipart-input my_pcb --print-pins
 ```
 
+By default, every plated through-hole pad (except those of `MountingHole_*` footprints) and every SMD pad of a bottom-side `TestPoint_*` footprint becomes a pin. Three options narrow the selection:
+
+- `--side {front,back}`: keep only plated through-hole pads of footprints placed on that side. Bottom-side SMD test points are unaffected; plated through-hole test points are filtered like any other pad, by `--side` and by `--min-drill`.
+- `--no-test-points`: leave out the SMD test point pads.
+- `--min-drill MM`: leave out plated through-hole pads with a drill smaller than `MM`, such as thermal vias in a module's ground pad or fine-pitch connector pins. Oval drills are compared by their smaller dimension.
+
+For example, to take only the connectors on the bottom side of a board:
+
+```shell
+generate-kipart-input my_pcb --side back --no-test-points
+```
+
+To skip pads too small for a pogo pin:
+
+```shell
+generate-kipart-input my_pcb --min-drill 0.5
+```
+
 ### Customizing the Generated CSV
 
 The generated CSV file is typically a starting point that requires manual editing for optimal results. Copy the output file and customize it:

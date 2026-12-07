@@ -9,8 +9,11 @@ import kipy
 import kipy.board_types as kbt
 from KicadModTree import *
 from kipy.board import Board
+from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 
 import kitfg.kitfg as kf
+
+SIDE_LAYERS = {"front": BL.BL_F_Cu, "back": BL.BL_B_Cu}
 
 # Pin classification patterns
 GROUND_PATTERNS = [
@@ -123,6 +126,25 @@ def parse_args() -> argparse.Namespace:
         "pin per net. Hidden power_in pins join the global net of the same name, "
         "so use this only for parts whose rails are meant to join the adapter's "
         "same-named nets; leave it off for DUT parts",
+    )
+    parser.add_argument(
+        "--side",
+        choices=sorted(SIDE_LAYERS),
+        help="Include only plated through-hole pads of footprints placed on "
+        "this side (default: both sides)",
+    )
+    parser.add_argument(
+        "--no-test-points",
+        action="store_true",
+        help="Leave out SMD pads of bottom-side TestPoint_ footprints",
+    )
+    parser.add_argument(
+        "--min-drill",
+        type=float,
+        default=0.0,
+        metavar="MM",
+        help="Leave out plated through-hole pads with a drill smaller than this, "
+        "in mm; oval drills are compared by their smaller dimension (default: 0)",
     )
     return parser.parse_args()
 
@@ -269,10 +291,11 @@ def create_pin_name(
 
 def extract_pcb_pins(
     board: Board,
+    selection: kf.PadSelection = kf.PadSelection(),
 ) -> Tuple[List[PinData], Dict[str, str], Dict[str, str]]:
     """Extract pin data from the PCB using the common kitfg functions."""
     print("Extracting pads with footprint information...")
-    pad_footprint_pairs = kf.get_all_testable_pads_with_footprints(board)
+    pad_footprint_pairs = kf.get_all_testable_pads_with_footprints(board, selection)
 
     if not pad_footprint_pairs:
         print("No testable pads found")
@@ -636,7 +659,12 @@ def main():
             symbol_name = "Generated_Symbol"
 
     print("Extracting pins from PCB...")
-    pins, sheet_mapping, sheet_uuid_mapping = extract_pcb_pins(board)
+    selection = kf.PadSelection(
+        side=SIDE_LAYERS[args.side] if args.side else None,
+        test_points=not args.no_test_points,
+        min_drill_mm=args.min_drill,
+    )
+    pins, sheet_mapping, sheet_uuid_mapping = extract_pcb_pins(board, selection)
 
     if args.print_pins:
         print_pins(pins)

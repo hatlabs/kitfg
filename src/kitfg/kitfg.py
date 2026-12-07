@@ -1,4 +1,5 @@
 from collections import defaultdict, namedtuple
+from dataclasses import dataclass
 
 import breakneck.conversions as bnc
 import build123d as bd
@@ -180,8 +181,44 @@ def get_all_testable_pads(board: kipy.board.Board) -> list[kbt.Pad]:
     return unannotated_test_pads + unannotated_tht_pads
 
 
+@dataclass(frozen=True)
+class PadSelection:
+    """Criteria restricting which pads count as testable.
+
+    side: keep only PTH pads of footprints on this copper layer; None keeps both.
+    test_points: include SMD pads of B.Cu TestPoint_ footprints.
+    min_drill_mm: drop PTH pads whose smaller drill dimension is below this.
+    """
+
+    side: BL.ValueType | None = None
+    test_points: bool = True
+    min_drill_mm: float = 0.0
+
+
+def is_selected_pad(
+    pad: kbt.Pad, footprint: kbt.FootprintInstance, selection: PadSelection
+) -> bool:
+    """Decide whether a pad of a non-annotation footprint is testable."""
+    if pad.pad_type == PadType.PT_SMD:
+        return (
+            selection.test_points
+            and footprint.definition.id.name.startswith("TestPoint_")
+            and footprint.layer == BL.BL_B_Cu
+        )
+
+    if pad.pad_type != PadType.PT_PTH:
+        return False
+
+    if selection.side is not None and footprint.layer != selection.side:
+        return False
+
+    drill = pad.padstack.drill.diameter
+    return min(drill.x, drill.y) >= selection.min_drill_mm * 1e6
+
+
 def get_all_testable_pads_with_footprints(
     board: kipy.board.Board,
+    selection: PadSelection = PadSelection(),
 ) -> list[tuple[kbt.Pad, kbt.FootprintInstance]]:
     """
     Get all pads that could be used for testing along with their parent footprints.
@@ -189,6 +226,7 @@ def get_all_testable_pads_with_footprints(
 
     Args:
         board: The KiCad board object
+        selection: Criteria restricting which pads are included
 
     Returns:
         list[tuple[kbt.Pad, kbt.FootprintInstance]]: Tuples of (pad, footprint) for all testable pads
@@ -213,16 +251,7 @@ def get_all_testable_pads_with_footprints(
         # Process pads in this footprint
         try:
             for pad in footprint.definition.pads:
-                # Check if this is a testable pad
-                is_test_point = (
-                    footprint.definition.id.name.startswith("TestPoint_")
-                    and footprint.layer == BL.BL_B_Cu
-                    and pad.pad_type == PadType.PT_SMD
-                )
-
-                is_tht_pad = pad.pad_type == PadType.PT_PTH
-
-                if is_test_point or is_tht_pad:
+                if is_selected_pad(pad, footprint, selection):
                     # Check if this pad is unannotated (not close to any TestFixture_ footprint)
                     pad_pos_nm = pad.position
                     is_unannotated = True
