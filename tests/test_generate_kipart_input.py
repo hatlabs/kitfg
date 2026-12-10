@@ -35,10 +35,11 @@ def make_pad(net_name: str, x_mm: float, pad_name: str = "1") -> SimpleNamespace
 def fake_board(monkeypatch: pytest.MonkeyPatch):
     """Patch the kitfg board accessors to serve the given (reference, net) pads."""
 
-    def install(pads: list[tuple[str, str]]) -> None:
+    def install(pads: list[tuple[str, ...]]) -> None:
+        """Each pad is (reference, net) or (reference, net, sheet UUID)."""
         pairs = [
-            (make_pad(net, float(i)), make_footprint(ref))
-            for i, (ref, net) in enumerate(pads)
+            (make_pad(net, float(i)), make_footprint(ref, *sheet))
+            for i, (ref, net, *sheet) in enumerate(pads)
         ]
         monkeypatch.setattr(kf, "get_all_testable_pads_with_footprints", lambda board, selection=None: pairs)
         monkeypatch.setattr(kf, "extract_pad_info", lambda pad, footprint: pad)
@@ -164,6 +165,31 @@ def test_unclustered_csv_keeps_ref_net_names_and_hides_nothing(
     rows = read_csv_rows(csv_path)
     assert [row[1] for row in rows] == [p.pin_name for p in pins]
     assert all(row[5] == "" for row in rows)
+
+
+def test_single_unit_csv_puts_every_pin_left_in_one_unit_in_row_order(fake_board, tmp_path) -> None:
+    fake_board([
+        ("TP1", "SIG_A"),
+        ("TP2", "GND", SHEET_UUID),
+        ("TP3", "+5V"),
+        ("TP4", "SIG_B", SHEET_UUID),
+    ])
+    pins, _, _ = gki.extract_pcb_pins(board=None)
+    multi_path = tmp_path / "multi.csv"
+    single_path = tmp_path / "single.csv"
+
+    gki.write_kipart_csv(pins, "DUT", multi_path)
+    gki.write_kipart_csv(pins, "DUT", single_path, single_unit=True)
+
+    multi_rows = read_csv_rows(multi_path)
+    single_rows = read_csv_rows(single_path)
+    assert len({row[0] for row in multi_rows}) == 2
+    assert [row[0] for row in single_rows] == ["DUT"] * len(pins)
+    assert [row[3] for row in single_rows] == ["left"] * len(pins)
+    assert {row[3] for row in multi_rows} == {"left", "top", "bottom"}
+    assert [row[1:3] + row[4:] for row in single_rows] == [
+        row[1:3] + row[4:] for row in multi_rows
+    ]
 
 
 def test_csv_pins_and_footprint_pads_come_from_one_pin_list(
