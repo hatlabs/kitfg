@@ -89,6 +89,13 @@ generate-kipart-input my_pcb --cluster-power
 
 KiCad connects hidden `power_in` pins to the global net of the same name, not to the visible pin's wire. A DUT rail named `+5V` would then be joined to the adapter's own `+5V` around any switch or current limiter, with no ERC or DRC error. Use this option only for parts whose rails are meant to join the adapter's same-named nets; leave it off for DUT parts.
 
+Put every pin on the left side of a single unit named after the symbol, instead of one unit per hierarchical sheet, and keep the CSV row order when building the symbol. Use this for DUT parts:
+
+```shell
+generate-kipart-input my_pcb --single-unit
+kipart my_pcb.csv -s row -o my_pcb.kicad_sym
+```
+
 Preview the extracted pins without generating files:
 
 ```shell

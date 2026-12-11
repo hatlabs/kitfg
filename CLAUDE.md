@@ -31,7 +31,11 @@ generate-kipart-input output/dut --symbol-name "MyPCB"
 #   --pad-size MM          footprint pad copper diameter (default 1.6)
 #   --cluster-power        hide all but the first pin of each power net; hidden pins
 #                          join same-named global nets, so never use it for DUT parts
+#   --single-unit          one unit named after the symbol, every pin on the left;
+#                          use for DUT parts, with kipart -s row
 kipart output/dut.csv -o output/dut.kicad_sym
+# For a DUT part generated with --single-unit, keep the CSV row order:
+kipart output/dut.csv -s row -o output/dut.kicad_sym
 
 # Carry hand edits (graphics, pin positions) from an old symbol onto a regenerated one
 python scripts/merge_symbol_simple.py old.kicad_sym new.kicad_sym merged.kicad_sym

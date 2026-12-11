@@ -128,6 +128,13 @@ def parse_args() -> argparse.Namespace:
         "same-named nets; leave it off for DUT parts",
     )
     parser.add_argument(
+        "--single-unit",
+        action="store_true",
+        help="Put every pin on the left side of one unit named after the "
+        "symbol instead of one unit per hierarchical sheet; use with "
+        "'kipart -s row' for DUT parts",
+    )
+    parser.add_argument(
         "--side",
         choices=sorted(SIDE_LAYERS),
         help="Include only plated through-hole pads of footprints placed on "
@@ -472,9 +479,18 @@ def get_power_sort_priority(net_name: str) -> int:
 
 
 def write_kipart_csv(
-    pins: List[PinData], symbol_name: str, output_path: pathlib.Path, cluster_power: bool = False
+    pins: List[PinData],
+    symbol_name: str,
+    output_path: pathlib.Path,
+    cluster_power: bool = False,
+    single_unit: bool = False,
 ):
-    """Write pin data to a CSV file suitable for KiPart multi-unit format."""
+    """Write pin data to a KiPart CSV.
+
+    By default each hierarchical sheet becomes a unit and pins are placed by
+    net type. With single_unit, every pin goes into one unit named after the
+    symbol, on the left side.
+    """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Keep pins in their existing order (sorted by pin_name for stable numbering)
@@ -486,7 +502,7 @@ def write_kipart_csv(
 
     for pin in pins:
         pin_type = classify_pin_type(pin.net_name)
-        pin_side = classify_pin_side(pin.net_name)
+        pin_side = "left" if single_unit else classify_pin_side(pin.net_name)
 
         # Determine display name and hidden status
         display_name = pin.pin_name
@@ -507,7 +523,7 @@ def write_kipart_csv(
         display_name = display_name.replace(" ", "_")
 
         row = [
-            pin.sheet_path,
+            symbol_name if single_unit else pin.sheet_path,
             display_name,
             str(pin.pin_number),
             pin_side,
@@ -684,10 +700,15 @@ def main():
         print(f"  CSV for KiPart: {csv_path}")
         print(f"  Footprint: {footprint_path}")
         print(f"  Symbol name: {symbol_name}")
-        print(f"  Units: {list(sheet_mapping.values())}")
+        if args.single_unit:
+            print(f"  Units: ['{symbol_name}']")
+        else:
+            print(f"  Units: {list(sheet_mapping.values())}")
 
         # Write both files
-        write_kipart_csv(pins, symbol_name, csv_path, args.cluster_power)
+        write_kipart_csv(
+            pins, symbol_name, csv_path, args.cluster_power, args.single_unit
+        )
         write_kicad_footprint(
             pins, symbol_name, footprint_path, board, args.pad_drill, args.pad_size
         )
@@ -695,7 +716,8 @@ def main():
         print("\nFiles created!")
         print("Next steps:")
         print(f"1. Edit {csv_path} to customize unit names and pin assignments")
-        print(f"2. Generate symbol: kipart {csv_path}")
+        sort_option = " -s row" if args.single_unit else ""
+        print(f"2. Generate symbol: kipart {csv_path}{sort_option}")
         print(f"3. Use footprint {footprint_path} in your test jig schematic")
 
     return 0
