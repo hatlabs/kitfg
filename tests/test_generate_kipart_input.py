@@ -283,6 +283,25 @@ def test_custom_ground_rule_drives_clustering(fake_board, tmp_path) -> None:
     ]
 
 
+def test_kicad_unconnected_net_keeps_its_name_and_is_passive_left(
+    fake_board, tmp_path
+) -> None:
+    rules = PinRules((PinRule(r"3V3", PinType.POWER_IN, PowerRole.RAIL),))
+
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("J1", "unconnected-(J1-3V3-Pad1)"), ("J1", "3V3")],
+        rules,
+        cluster_power=True,
+    )
+
+    assert [(row[1], row[2], row[3], row[4], row[5]) for row in rows] == [
+        ("3V3", "1", "top", "power_in", ""),
+        ("J1:unconnected-(J1-3V3-Pad1)", "2", "left", "passive", ""),
+    ]
+
+
 def test_power_out_rail_is_not_clustered(fake_board, tmp_path) -> None:
     rules = PinRules((PinRule(r"^RPI_5V$", PinType.POWER_OUT, PowerRole.RAIL),))
 

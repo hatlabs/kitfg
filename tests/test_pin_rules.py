@@ -101,9 +101,28 @@ def test_empty_leaf_skips_rules() -> None:
     assert rules.classify("/Power/") == PinClassification(PinType.PASSIVE, None)
 
 
-def test_unconnected_pad_skips_rules() -> None:
+def test_pad_without_net_skips_rules() -> None:
     rules = PinRules((PinRule(r"net", PinType.INPUT),))
     assert rules.classify(NO_NET) == PinClassification(PinType.PASSIVE, None)
+
+
+@pytest.mark.parametrize(
+    "net_name",
+    [
+        "unconnected-(J1-3V3-Pad1)",
+        "unconnected-(U1-GPIO0{slash}3V3-Pad1)",
+        "unconnected-(U1-GPIO0/3V3-Pad1)",
+        "/Sheet/unconnected-(U1-GPIO0/3V3-Pad1)",
+    ],
+)
+def test_kicad_unconnected_net_skips_rules(net_name: str) -> None:
+    rules = PinRules((PinRule(r"3V3", PinType.POWER_IN, RAIL),))
+    assert rules.classify(net_name) == PinClassification(PinType.PASSIVE, None)
+
+
+def test_net_containing_3v3_still_matches_rules() -> None:
+    rules = PinRules((PinRule(r"3V3", PinType.POWER_IN, RAIL),))
+    assert rules.classify("J1_3V3") == PinClassification(PinType.POWER_IN, RAIL)
 
 
 def write_rules(tmp_path: Path, text: str) -> Path:

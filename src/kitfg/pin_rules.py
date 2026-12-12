@@ -65,6 +65,9 @@ FALLBACK = PinClassification(PinType.PASSIVE)
 NO_NET = "No Net"
 """Net name kitfg gives a pad that has no net."""
 
+UNCONNECTED_NET_PREFIX = "unconnected-("
+"""Prefix of the net KiCad gives an unused schematic pin: unconnected-(J1-3V3-Pad1)."""
+
 
 @dataclass(frozen=True)
 class PinRule:
@@ -87,12 +90,19 @@ class PinRules:
 
     def classify(self, net_name: str) -> PinClassification:
         leaf = get_net_leaf_name(net_name)
-        if not leaf or net_name == NO_NET:
+        if not leaf or net_name == NO_NET or is_unconnected_net(net_name):
             return FALLBACK
         for rule in self.rules:
             if rule.regex.search(leaf):
                 return PinClassification(rule.type, rule.power)
         return FALLBACK
+
+
+def is_unconnected_net(net_name: str) -> bool:
+    # Checked on the full name: a pin name inside the parentheses may hold a "/".
+    return net_name.startswith(UNCONNECTED_NET_PREFIX) or (
+        f"/{UNCONNECTED_NET_PREFIX}" in net_name
+    )
 
 
 def get_net_leaf_name(net_name: str) -> str:
