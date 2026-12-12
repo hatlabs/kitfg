@@ -124,7 +124,7 @@ generate-kipart-input my_pcb --min-drill 0.5
 
 ### Pin Classification Rules
 
-Each pin's KiPart type, and whether its net is a power rail or a ground, comes from an ordered list of rules matched against the net name. Without `--pin-rules`, the built-in rules are used. To use your own, copy [`example_pin_rules.toml`](example_pin_rules.toml), which reproduces the built-in rules, edit the copy and pass it:
+Each pin's KiPart type, and whether its net is a power rail or a ground, comes from an ordered list of rules matched against the net name. Without `--pin-rules`, two built-in power rules are used: nets starting with a ground name such as `GND`, `AGND` or `VSS` become `power_in` grounds, and nets starting with `+` and containing `V`, such as `+3V3` or `+5V_USB`, become `power_in` rails. Every other pin is `passive`. Signal types such as `input`, `output` and `bidirectional` come only from a project's rules file. To write one, copy [`example_pin_rules.toml`](example_pin_rules.toml), which holds the two built-in power rules and commented-out signal rules to adapt, edit the copy and pass it:
 
 ```shell
 generate-kipart-input my_pcb --pin-rules my_pcb_pin_rules.toml
@@ -147,7 +147,7 @@ type = "bidirectional"
 - `type`: one of `input`, `output`, `bidirectional`, `tri_state`, `passive`, `free`, `unspecified`, `power_in`, `power_out`, `open_collector`, `open_emitter`, `no_connect`. KiPart's aliases, such as `pwr`, are not accepted.
 - `power` (optional): `rail` or `ground`. Rails go on the top side and are numbered first, grounds go on the bottom and are numbered last, and all other pins go on the left and are numbered in between. `--single-unit` still puts every pin on the left.
 
-Rules are tried in order and the first match wins, so put specific rules such as `^PICO_3V3_EN$` above broad ones such as `3V3`. A net that matches no rule, an empty net name and an unconnected pad each give a `passive` pin on the left with no power role. A rule with `type = "power_in"` and no `power` is allowed, but its pins are treated as signals for side, numbering and `--cluster-power`. See the warning under `--cluster-power` above about how power rules change pin numbering and clustering.
+Rules are tried in order and the first match wins, so put specific rules such as `^PICO_3V3_EN$` above broad ones such as `3V3`. A net that matches no rule, an empty net name, a pad with no net and a net KiCad names `unconnected-(…)` for an unused schematic pin each give a `passive` pin on the left with no power role. The rules are not tried for the last three, so a rule such as `3V3` cannot make an unused `3V3` pin a rail. A rule with `type = "power_in"` and no `power` is allowed, but its pins are treated as signals for side, numbering and `--cluster-power`. See the warning under `--cluster-power` above about how power rules change pin numbering and clustering.
 
 The file is checked before KiCad is contacted. A file that cannot be read, is not valid TOML, has no rules, has a top-level key other than `rule`, or has a rule with a missing or unknown key, a non-string value, an invalid pattern, or an unknown `type` or `power` stops the run with an error naming the file and the rule number, and nothing is written.
 
@@ -163,7 +163,7 @@ The generated CSV file is typically a starting point that requires manual editin
 - **Merge units**: Combine related pins from different hierarchical sheets into logical functional groups
 - **Remove unnecessary pins**: Delete test points, unused pads, or pins not needed in the test fixture schematic
 - **Adjust pin sides**: Move pins to appropriate symbol sides (`left`, `right`, `top`, `bottom`) based on signal flow and schematic clarity
-- **Refine pin types**: Correct the generated types (such as `input`, `output`, `bidirectional`, `power_in`, `passive`) to match actual circuit function; to get the right types on every regeneration, write [pin classification rules](#pin-classification-rules) instead
+- **Refine pin types**: Set types such as `input`, `output` and `bidirectional` on the pins generated as `passive` to match actual circuit function; to get the right types on every regeneration, write [pin classification rules](#pin-classification-rules) instead
 
 **Example unit reorganization:**
 ```csv
@@ -182,7 +182,7 @@ The tool generates a KiPart-compatible CSV with the following initial features:
 
 - **Multi-unit symbols**: Each hierarchical sheet becomes a symbol unit with UUID-based naming (e.g., `Unit-0a:07`)
 - **Smart pin naming**: Uses `REF:NET` format (footprint reference + net name) with spaces replaced by underscores
-- **Rule-based pin classification**: Each pin's type and power role come from the first [pin classification rule](#pin-classification-rules) that matches the last segment of its net name (`/Power/EN` is matched as `EN`); pins matching no rule are `passive`
+- **Rule-based pin classification**: Each pin's type and power role come from the first [pin classification rule](#pin-classification-rules) that matches the last segment of its net name (`/Power/EN` is matched as `EN`); pins matching no rule are `passive`, so without `--pin-rules` every pin that is not a rail or a ground is `passive`
 - **Pin positioning**: Power rails on top, grounds on the bottom, other pins on the left. The built-in rules treat nets starting with `+` and containing `V` (`+3V3`, `+5V`) as rails and nets starting with a ground name such as `GND`, `AGND` or `VSS` as grounds
 
 ### Footprint Details

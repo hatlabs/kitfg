@@ -92,9 +92,9 @@ The codebase is organized into these modules:
   - `write_kicad_footprint()`: Writes THT pads at the pad positions plus the board outline on F.Fab
 
 ### `pin_rules.py` (Pin Classification Rules)
-- `PinRules`: ordered `PinRule`s (regex `pattern`, KiPart `type`, optional `power` role `rail`/`ground`); `classify()` matches the net's last path segment with case-insensitive `re.search`, first match wins, and falls back to `passive` with no role
+- `PinRules`: ordered `PinRule`s (regex `pattern`, KiPart `type`, optional `power` role `rail`/`ground`); `classify()` matches the net's last path segment with case-insensitive `re.search`, first match wins, and falls back to `passive` with no role; empty names, `NO_NET` pads and KiCad `unconnected-(…)` nets skip the rules and get the fallback
 - `PinClassification`: derives side, numbering priority and clusterability from the type and power role
-- `BUILTIN_PIN_RULES`: the default rules; `example_pin_rules.toml` must load to an equal object (tested)
+- `BUILTIN_PIN_RULES`: the defaults, only a ground-prefix rule and the `^\+.*v` rail rule, so every other net is `passive`; signal types come from a project's rules file. `example_pin_rules.toml` must load to an equal object (tested); its signal rules are commented-out examples
 - `load_pin_rules()`: reads and validates a TOML file of `[[rule]]` tables, raising `PinRulesError` naming the file and rule number
 - `generate-kipart-input` passes one rules object (`--pin-rules` or the built-ins) to both `extract_pcb_pins()` and `write_kipart_csv()`
 
