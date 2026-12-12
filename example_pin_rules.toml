@@ -48,3 +48,20 @@ power = "rail"
 # [[rule]]
 # pattern = '^P\d+r\d+$'
 # type = "bidirectional"
+
+# Symbol unit example; uncomment and adapt it. Without [[unit]] tables every
+# footprint becomes its own auto-named unit. A pad goes into the first unit
+# whose sheets regex matches its footprint's sheet as KiCad names it. Anchor
+# the patterns: '^/$' is the root sheet, and every sheet name contains '/'.
+# The table order sets the unit numbers. power_unit
+# collects every rail and ground pin; as a top-level key it must be placed
+# above the first [[rule]] table, or TOML puts it into the table before it.
+#
+# power_unit = "POWER"
+#
+# [[unit]]
+# name = "POWER"
+#
+# [[unit]]
+# name = "SENSE"
+# sheets = ['^/Current Sense/']

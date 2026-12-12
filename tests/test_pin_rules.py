@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,8 @@ from kitfg.pin_rules import (
     PinRulesError,
     PinType,
     PowerRole,
+    UnitMap,
+    UnitSpec,
     load_pin_rules,
 )
 
@@ -229,3 +232,146 @@ def test_load_pin_rules_rejects_unreadable_file(tmp_path: Path, name: str) -> No
     with pytest.raises(PinRulesError, match="cannot read") as excinfo:
         load_pin_rules(path)
     assert str(path) in str(excinfo.value)
+
+
+def sheets(*patterns: str) -> tuple[re.Pattern[str], ...]:
+    return tuple(re.compile(pattern, re.IGNORECASE) for pattern in patterns)
+
+
+def test_load_pin_rules_reads_units_in_order(tmp_path: Path) -> None:
+    path = write_rules(
+        tmp_path,
+        """
+        power_unit = "POWER"
+
+        [[unit]]
+        name = "POWER"
+
+        [[unit]]
+        name = "CSA"
+        sheets = ['^/Current Sense/']
+
+        [[unit]]
+        name = "CTRL"
+        sheets = ['^/$', '^/Control Header/']
+        """
+        + VALID_RULE,
+    )
+    rules = load_pin_rules(path)
+    assert rules.units is not None
+    assert rules.units == UnitMap(
+        (
+            UnitSpec("POWER", ()),
+            UnitSpec("CSA", sheets("^/Current Sense/")),
+            UnitSpec("CTRL", sheets("^/$", "^/Control Header/")),
+        ),
+        power_unit="POWER",
+    )
+    assert rules.units.names == ("POWER", "CSA", "CTRL")
+
+
+def test_load_pin_rules_without_units_gives_no_unit_map(tmp_path: Path) -> None:
+    assert load_pin_rules(write_rules(tmp_path, VALID_RULE)).units is None
+    assert BUILTIN_PIN_RULES.units is None
+
+
+def test_load_pin_rules_accepts_units_without_power_unit(tmp_path: Path) -> None:
+    path = write_rules(
+        tmp_path, VALID_RULE + "[[unit]]\nname = 'ADC'\nsheets = ['^/ADC/']\n"
+    )
+    assert load_pin_rules(path).units == UnitMap((UnitSpec("ADC", sheets("^/ADC/")),))
+
+
+UNIT_MAP = UnitMap(
+    (
+        UnitSpec("POWER", ()),
+        UnitSpec("CSA", sheets("^/Current Sense/")),
+        UnitSpec("ROOT", sheets("^/$")),
+        UnitSpec("ADC", sheets("^/ADC/", "^/Analog/")),
+        UnitSpec("ADC_ALL", sheets("ADS1115")),
+    ),
+    power_unit="POWER",
+)
+
+
+@pytest.mark.parametrize(
+    ("sheet_name", "unit"),
+    [
+        ("/Current Sense/INA199 3/", "CSA"),
+        ("/current sense/INA199 1/", "CSA"),
+        ("/", "ROOT"),
+        ("/Analog/", "ADC"),
+        ("/ADC/ADS1115 1/", "ADC"),
+        ("/Other/ADS1115 2/", "ADC_ALL"),
+        ("/Control Header/", None),
+    ],
+)
+def test_unit_for_sheet_returns_first_matching_unit(
+    sheet_name: str, unit: str | None
+) -> None:
+    assert UNIT_MAP.unit_for_sheet(sheet_name) == unit
+
+
+UNIT_A = "[[unit]]\nname = 'A'\nsheets = ['^/A/']\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "location", "problem"),
+    [
+        ("unit = 'A'\n", None, "'unit' must be an array of tables"),
+        ("[unit]\nname = 'A'\nsheets = ['^/A/']\n", None, "array of tables"),
+        ("unit = ['A']\n", "unit 1", "must be a table"),
+        (
+            UNIT_A + "[[unit]]\nname = 'B'\nsheet = ['^/B/']\n",
+            "unit 2",
+            "unknown key 'sheet'",
+        ),
+        ("[[unit]]\nsheets = ['^/A/']\n", "unit 1", "missing 'name'"),
+        (
+            "[[unit]]\nname = 1\nsheets = ['^/A/']\n",
+            "unit 1",
+            "'name' must be a string",
+        ),
+        (
+            "[[unit]]\nname = ''\nsheets = ['^/A/']\n",
+            "unit 1",
+            "'name' must not be empty",
+        ),
+        (UNIT_A + UNIT_A, "unit 2", "duplicate name 'A'"),
+        (
+            "[[unit]]\nname = 'A'\nsheets = '^/A/'\n",
+            "unit 1",
+            "'sheets' must be a list",
+        ),
+        ("[[unit]]\nname = 'A'\nsheets = ['^/A/', 3]\n", "unit 1", "sheets entry 2"),
+        ("[[unit]]\nname = 'A'\nsheets = ['']\n", "unit 1", "sheets entry 1"),
+        (
+            "[[unit]]\nname = 'A'\nsheets = ['(A']\n",
+            "unit 1",
+            "invalid sheet pattern '(A'",
+        ),
+        ("[[unit]]\nname = 'A'\n", "unit 1", "no sheets"),
+        ("[[unit]]\nname = 'A'\nsheets = []\n", "unit 1", "no sheets"),
+        (
+            "power_unit = 'P'\n" + UNIT_A + "[[unit]]\nname = 'B'\n",
+            "unit 2",
+            "no sheets",
+        ),
+        ("power_unit = 1\n" + UNIT_A, "power_unit", "must be a string"),
+        ("power_unit = 'P'\n" + UNIT_A, "power_unit", "'P' names no unit"),
+        ("power_unit = 'P'\n", "power_unit", "no [[unit]] tables"),
+    ],
+)
+def test_load_pin_rules_rejects_invalid_units(
+    tmp_path: Path, text: str, location: str | None, problem: str
+) -> None:
+    path = write_rules(tmp_path, text + VALID_RULE)
+    with pytest.raises(PinRulesError) as excinfo:
+        load_pin_rules(path)
+    message = str(excinfo.value)
+    assert message.startswith(f"{path}: ")
+    assert problem in message
+    if location is not None:
+        assert f": {location}: " in message
+    else:
+        assert "unit 1:" not in message

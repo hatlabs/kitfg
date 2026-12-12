@@ -12,9 +12,33 @@ from kipy.board import Board
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 
 import kitfg.kitfg as kf
-from kitfg.pin_rules import BUILTIN_PIN_RULES, NO_NET, PinRules, PinRulesError, load_pin_rules
+from kitfg.pin_rules import (
+    BUILTIN_PIN_RULES,
+    NO_NET,
+    PinRules,
+    PinRulesError,
+    UnitMap,
+    load_pin_rules,
+)
+from kitfg.sheet_names import (
+    SheetNamesError,
+    board_file_path,
+    footprint_path_key,
+    read_sheet_names,
+)
 
 SIDE_LAYERS = {"front": BL.BL_F_Cu, "back": BL.BL_B_Cu}
+
+NO_SHEET = "(no sheet)"
+"""Shown for a footprint that is not from the schematic."""
+
+POWER_PINS = "(power pins)"
+"""Shown as the sheet of the power unit, which takes power pins from every sheet."""
+
+
+class UnitAssignmentError(Exception):
+    """Pins cannot be given units from the pin rules file's [[unit]] tables."""
+
 
 # Pin data structure
 @dataclass
@@ -245,17 +269,107 @@ def create_pin_name(
     return pin_name.replace(" ", "_")
 
 
+def configured_units(rules: PinRules, single_unit: bool) -> UnitMap | None:
+    return None if single_unit else rules.units
+
+
+def footprint_sheet_name(
+    footprint: Any, sheet_names: dict[str, str], board_file: pathlib.Path
+) -> str:
+    key = footprint_path_key(footprint)
+    if not key:
+        return ""
+    if key not in sheet_names:
+        raise UnitAssignmentError(
+            f"{board_file}: footprint {get_footprint_reference(footprint)} is not in "
+            "the saved board file; save the board in KiCad and run again"
+        )
+    return sheet_names[key]
+
+
+def units_without_pins_error(names: list[str]) -> UnitAssignmentError:
+    # KiPart numbers units by first appearance, so an empty unit would renumber
+    # every later one.
+    quoted = ", ".join(f"'{name}'" for name in names)
+    return UnitAssignmentError(
+        f"these [[unit]] tables in the pin rules get no pins: {quoted}"
+    )
+
+
+def assign_configured_units(
+    pins: list[PinData],
+    footprints: list[Any],
+    board: Board,
+    rules: PinRules,
+    units: UnitMap,
+) -> dict[str, str]:
+    """Set each pin's unit from the unit tables; return the sheet name to unit map."""
+    board_file = board_file_path(board)
+    sheet_names = read_sheet_names(board_file)
+    sheet_units: dict[str, str] = {}
+    unmatched: dict[str, tuple[str, int]] = {}
+
+    for pin, footprint in zip(pins, footprints, strict=True):
+        sheet_name = footprint_sheet_name(footprint, sheet_names, board_file)
+        if (
+            units.power_unit is not None
+            and rules.classify(pin.net_name).power is not None
+        ):
+            pin.sheet_path = units.power_unit
+            continue
+        unit = units.unit_for_sheet(sheet_name)
+        if unit is None:
+            reference, count = unmatched.get(
+                sheet_name, (get_footprint_reference(footprint), 0)
+            )
+            unmatched[sheet_name] = (reference, count + 1)
+            continue
+        pin.sheet_path = unit
+        sheet_units[sheet_name] = unit
+
+    if unmatched:
+        lines = ["no [[unit]] table in the pin rules matches the sheet of these pins:"]
+        for sheet_name, (reference, count) in sorted(unmatched.items()):
+            shown = f"'{sheet_name}'" if sheet_name else NO_SHEET
+            noun = "pin" if count == 1 else "pins"
+            lines.append(f"  {shown}: {count} {noun}, e.g. {reference}")
+        raise UnitAssignmentError("\n".join(lines))
+
+    used = {pin.sheet_path for pin in pins}
+    empty = [name for name in units.names if name not in used]
+    if empty:
+        raise units_without_pins_error(empty)
+
+    order = {name: index for index, name in enumerate(units.names)}
+    mapping: dict[str, str] = {}
+    if units.power_unit is not None:
+        mapping[POWER_PINS] = units.power_unit
+    for sheet_name, unit in sorted(
+        sheet_units.items(), key=lambda item: (order[item[1]], item[0])
+    ):
+        mapping[sheet_name or NO_SHEET] = unit
+    return mapping
+
+
 def extract_pcb_pins(
     board: Board,
     rules: PinRules,
     selection: kf.PadSelection = kf.PadSelection(),
+    single_unit: bool = False,
 ) -> Tuple[List[PinData], Dict[str, str], Dict[str, str]]:
-    """Extract pin data from the PCB using the common kitfg functions."""
+    """Extract pin data from the PCB using the common kitfg functions.
+
+    With configured units, the returned sheet mapping is sheet name to unit
+    and the UUID mapping is empty.
+    """
     print("Extracting pads with footprint information...")
     pad_footprint_pairs = kf.get_all_testable_pads_with_footprints(board, selection)
 
     if not pad_footprint_pairs:
         print("No testable pads found")
+        units = configured_units(rules, single_unit)
+        if units is not None:
+            raise units_without_pins_error(list(units.names))
         return [], {}, {}
 
     print(f"Found {len(pad_footprint_pairs)} testable pads")
@@ -264,7 +378,6 @@ def extract_pcb_pins(
     unique_sheet_paths, uuid_to_number, sheet_mapping, sheet_uuid_mapping = (
         build_uuid_mappings(pad_footprint_pairs)
     )
-    print(f"Found {len(sheet_mapping)} unique sheets: {list(sheet_mapping.values())}")
 
     # First pass: collect all pin data without final numbering
     # Use a temporary list of tuples (pin_name, pad_name, net_name, position, pad_type, unit_name, sheet_uuids, footprint_name)
@@ -290,6 +403,7 @@ def extract_pcb_pins(
             "unit_name": unit_name,
             "sheet_uuids": sheet_uuid_mapping.get(sheet_key, ""),
             "footprint_name": footprint_name,
+            "footprint": footprint,
         })
 
     # Sort by pin_name for stable, reproducible numbering
@@ -320,7 +434,16 @@ def extract_pcb_pins(
         )
         pins.append(pin_data)
 
-    return pins, sheet_mapping, sheet_uuid_mapping
+    units = configured_units(rules, single_unit)
+    if units is None:
+        print(
+            f"Found {len(sheet_mapping)} units (one per schematic footprint, the rest in Unit-root): "
+            f"{list(sheet_mapping.values())}"
+        )
+        return pins, sheet_mapping, sheet_uuid_mapping
+
+    footprints = [raw["footprint"] for raw in raw_pins]
+    return pins, assign_configured_units(pins, footprints, board, rules, units), {}
 
 
 def write_kipart_csv(
@@ -333,13 +456,21 @@ def write_kipart_csv(
 ):
     """Write pin data to a KiPart CSV.
 
-    By default each hierarchical sheet becomes a unit and pins are placed by
-    net type. With single_unit, every pin goes into one unit named after the
-    symbol, on the left side.
+    By default each footprint from the schematic becomes a unit named from its
+    sheet path's UUIDs, footprints without a symbol share Unit-root, and pins
+    are placed by net type. With units configured in the rules, rows are grouped by unit in
+    table order, since kipart numbers units by first appearance. With
+    single_unit, every pin goes into one unit named after the symbol, on the
+    left side.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Keep pins in their existing order (sorted by pin_name for stable numbering)
+    units = configured_units(rules, single_unit)
+    if units is not None:
+        order = {name: index for index, name in enumerate(units.names)}
+        pins = sorted(pins, key=lambda pin: order[pin.sheet_path])
+
+    # Rows follow pin-number order, within each unit when units are configured
     headers = ["Unit", "Name", "Pin", "Side", "Type", "Hidden"]
     rows = []
 
@@ -503,7 +634,7 @@ def main():
 
     # Get the currently open KiCad board
     try:
-        board = kipy.KiCad().get_board()
+        board = kipy.KiCad(timeout_ms=kf.KICAD_TIMEOUT_MS).get_board()
     except Exception as e:
         print(
             "Error: Could not access KiCad board. Make sure KiCad PCB Editor is open."
@@ -522,7 +653,7 @@ def main():
                 else "Generated_Symbol"
             )
             # get_project() breaks subsequent get_footprints() calls, so get a fresh board connection
-            board = kipy.KiCad().get_board()
+            board = kipy.KiCad(timeout_ms=kf.KICAD_TIMEOUT_MS).get_board()
         except Exception:
             symbol_name = "Generated_Symbol"
 
@@ -532,9 +663,13 @@ def main():
         test_points=not args.no_test_points,
         min_drill_mm=args.min_drill,
     )
-    pins, sheet_mapping, sheet_uuid_mapping = extract_pcb_pins(
-        board, rules, selection
-    )
+    try:
+        pins, sheet_mapping, _ = extract_pcb_pins(
+            board, rules, selection, args.single_unit
+        )
+    except (UnitAssignmentError, SheetNamesError) as e:
+        print(f"Error: {e}")
+        return 1
 
     if args.print_pins:
         print_pins(pins)
@@ -556,6 +691,8 @@ def main():
         print(f"  Symbol name: {symbol_name}")
         if args.single_unit:
             print(f"  Units: ['{symbol_name}']")
+        elif (units := configured_units(rules, args.single_unit)) is not None:
+            print(f"  Units: {list(units.names)}")
         else:
             print(f"  Units: {list(sheet_mapping.values())}")
 

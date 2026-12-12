@@ -15,6 +15,8 @@ from kitfg.pin_rules import (
     PinRulesError,
     PinType,
     PowerRole,
+    UnitMap,
+    UnitSpec,
     load_pin_rules,
 )
 
@@ -45,11 +47,11 @@ def make_pad(net_name: str, x_mm: float, pad_name: str = "1") -> SimpleNamespace
 def fake_board(monkeypatch: pytest.MonkeyPatch):
     """Patch the kitfg board accessors to serve the given (reference, net) pads."""
 
-    def install(pads: list[tuple[str, ...]]) -> None:
-        """Each pad is (reference, net) or (reference, net, sheet UUID)."""
+    def install(pads: list[tuple[str, ...]], footprint=make_footprint) -> None:
+        """Each pad is (reference, net, *extra); `footprint(reference, *extra)` makes its footprint."""
         pairs = [
-            (make_pad(net, float(i)), make_footprint(ref, *sheet))
-            for i, (ref, net, *sheet) in enumerate(pads)
+            (make_pad(net, float(i)), footprint(ref, *extra))
+            for i, (ref, net, *extra) in enumerate(pads)
         ]
         monkeypatch.setattr(kf, "get_all_testable_pads_with_footprints", lambda board, selection=None: pairs)
         monkeypatch.setattr(kf, "extract_pad_info", lambda pad, footprint: pad)
@@ -366,18 +368,24 @@ class FakeKiCad:
     """Stand-in for kipy.KiCad that records each connection attempt."""
 
     connections: ClassVar[list[str]] = []
+    timeouts_ms: ClassVar[list[int | None]] = []
 
-    def __init__(self) -> None:
+    def __init__(self, timeout_ms: int | None = None) -> None:
         FakeKiCad.connections.append("KiCad")
+        FakeKiCad.timeouts_ms.append(timeout_ms)
+
+    board: ClassVar[object] = object()
 
     def get_board(self) -> object:
-        return object()
+        return FakeKiCad.board
 
 
 @pytest.fixture
 def run_main(monkeypatch: pytest.MonkeyPatch):
     """Run gki.main() with the given command-line arguments and a fake KiCad."""
     FakeKiCad.connections = []
+    FakeKiCad.timeouts_ms = []
+    FakeKiCad.board = object()
     monkeypatch.setattr(gki, "kipy", SimpleNamespace(KiCad=FakeKiCad))
 
     def run(*args: str) -> int:
@@ -479,3 +487,456 @@ def test_help_lists_pin_rules_option(monkeypatch, capsys) -> None:
         gki.parse_args()
 
     assert "--pin-rules FILE" in capsys.readouterr().out
+
+
+ADC1_SHEET = "/ADC/ADS1115 1/"
+ADC2_SHEET = "/ADC/ADS1115 2/"
+CTRL_SHEET = "/Control Header/"
+BOARD_FILENAME = "board.kicad_pcb"
+
+
+class FakeKiid:
+    """Stand-in for a kipy KIID: `.value` is the UUID, str() is protobuf text."""
+
+    def __init__(self, value: str) -> None:
+        self.value = value
+
+    def __str__(self) -> str:
+        return f'value: "{self.value}"'
+
+
+def footprint_path(reference: str, sheet_name: str) -> str:
+    """Symbol path of a footprint: a UUID per sheet name, then one for the footprint."""
+    return f"/{sheet_name.encode().hex()}/{reference}" if sheet_name else ""
+
+
+def make_sheet_footprint(reference: str, sheet_name: str) -> SimpleNamespace:
+    footprint = make_footprint(reference)
+    path = footprint_path(reference, sheet_name)
+    if path:
+        footprint.sheet_path = SimpleNamespace(
+            path=[FakeKiid(part) for part in path.strip("/").split("/")]
+        )
+    return footprint
+
+
+def write_board_file(path: Path, footprints: dict[str, str]) -> None:
+    """Write a .kicad_pcb holding each footprint's path and sheet name."""
+    blocks = "".join(
+        '\t(footprint "Lib:TestPoint"\n'
+        f'\t\t(property "Reference" "{reference}")\n'
+        f'\t\t(path "{footprint_path(reference, sheet_name)}")\n'
+        f'\t\t(sheetname "{sheet_name}")\n'
+        "\t)\n"
+        for reference, sheet_name in footprints.items()
+        if sheet_name
+    )
+    path.write_text(f"(kicad_pcb\n\t(version 20250000)\n{blocks})\n", encoding="utf-8")
+
+
+@pytest.fixture
+def sheet_board(fake_board, tmp_path: Path):
+    """Serve (reference, net, sheet name) pads from a board saved in tmp_path."""
+
+    def install(
+        pads: list[tuple[str, str, str]],
+        unsaved: tuple[str, ...] = (),
+        saved: bool = True,
+    ) -> SimpleNamespace:
+        fake_board(pads, footprint=make_sheet_footprint)
+        if saved:
+            footprints = {ref: sheet for ref, _, sheet in pads if ref not in unsaved}
+            write_board_file(tmp_path / BOARD_FILENAME, footprints)
+        return SimpleNamespace(
+            document=SimpleNamespace(
+                project=SimpleNamespace(path=str(tmp_path)),
+                board_filename=BOARD_FILENAME,
+            )
+        )
+
+    return install
+
+
+def with_units(*units: tuple[str, ...], power_unit: str | None = None) -> PinRules:
+    """Built-in pin rules plus units given as (name, *sheet patterns)."""
+    specs = tuple(
+        UnitSpec(name, tuple(re.compile(sheet, re.IGNORECASE) for sheet in sheets))
+        for name, *sheets in units
+    )
+    return PinRules(BUILTIN_PIN_RULES.rules, UnitMap(specs, power_unit))
+
+
+CTRL_ADC_RULES = with_units(("CTRL", "^/Control Header/"), ("ADC", "^/ADC/"))
+POWER_CTRL_ADC_RULES = with_units(
+    ("POWER",), ("CTRL", "^/Control Header/"), ("ADC", "^/ADC/"), power_unit="POWER"
+)
+
+# ADC pins get lower pin numbers than CTRL's, though CTRL's table comes first.
+SHEET_PADS = [
+    ("J1", "SDA", CTRL_SHEET),
+    ("H2", "/ADC/AIN1", ADC2_SHEET),
+    ("H1", "/ADC/AIN0", ADC1_SHEET),
+    ("J1", "SCL", CTRL_SHEET),
+]
+
+POWER_SHEET_PADS = [
+    ("H1", "+5V", ADC1_SHEET),
+    ("H1", "GND", ADC1_SHEET),
+    ("H1", "/ADC/AIN0", ADC1_SHEET),
+    ("J1", "GND", CTRL_SHEET),
+    ("J1", "+5V", CTRL_SHEET),
+    ("J1", "SDA", CTRL_SHEET),
+]
+
+
+def unit_csv_rows(
+    board: object, tmp_path: Path, rules: PinRules, **options: bool
+) -> list[list[str]]:
+    pins, _, _ = gki.extract_pcb_pins(board, rules)
+    csv_path = tmp_path / "dut.csv"
+    gki.write_kipart_csv(pins, "DUT", csv_path, rules, **options)
+    return read_csv_rows(csv_path)
+
+
+def test_configured_units_take_pins_by_sheet_and_rows_follow_table_order(
+    sheet_board, tmp_path
+) -> None:
+    board = sheet_board(SHEET_PADS)
+
+    rows = unit_csv_rows(board, tmp_path, CTRL_ADC_RULES)
+
+    assert [(row[0], row[1], row[2]) for row in rows] == [
+        ("CTRL", "J1:SCL", "3"),
+        ("CTRL", "J1:SDA", "4"),
+        ("ADC", "H1:/ADC/AIN0", "1"),
+        ("ADC", "H2:/ADC/AIN1", "2"),
+    ]
+
+
+def test_power_unit_takes_power_pins_from_every_sheet_and_clusters_them(
+    sheet_board, tmp_path
+) -> None:
+    board = sheet_board(POWER_SHEET_PADS)
+
+    rows = unit_csv_rows(board, tmp_path, POWER_CTRL_ADC_RULES, cluster_power=True)
+
+    assert [(row[0], row[1], row[2], row[3], row[5]) for row in rows] == [
+        ("POWER", "+5V", "1", "top", ""),
+        ("POWER", "+5V", "2", "top", "Y"),
+        ("POWER", "GND", "5", "bottom", ""),
+        ("POWER", "GND", "6", "bottom", "Y"),
+        ("CTRL", "J1:SDA", "4", "left", ""),
+        ("ADC", "H1:/ADC/AIN0", "3", "left", ""),
+    ]
+
+
+def test_without_power_unit_power_pins_stay_on_their_sheets_unit(
+    sheet_board, tmp_path
+) -> None:
+    board = sheet_board(POWER_SHEET_PADS)
+
+    rows = unit_csv_rows(board, tmp_path, CTRL_ADC_RULES, cluster_power=True)
+
+    # The first row of a clustered net is its visible pin, whichever unit it is in.
+    assert [(row[0], row[1], row[2], row[5]) for row in rows] == [
+        ("CTRL", "+5V", "2", ""),
+        ("CTRL", "J1:SDA", "4", ""),
+        ("CTRL", "GND", "6", ""),
+        ("ADC", "+5V", "1", "Y"),
+        ("ADC", "H1:/ADC/AIN0", "3", ""),
+        ("ADC", "GND", "5", "Y"),
+    ]
+
+
+def test_unit_config_leaves_pin_numbers_and_footprint_unchanged(
+    sheet_board, tmp_path
+) -> None:
+    board = sheet_board(POWER_SHEET_PADS + SHEET_PADS)
+    outputs = []
+    for rules in (BUILTIN_PIN_RULES, POWER_CTRL_ADC_RULES):
+        pins, _, _ = gki.extract_pcb_pins(board, rules)
+        footprint_file = tmp_path / "dut.kicad_mod"
+        gki.write_kicad_footprint(pins, "DUT", footprint_file, board=None)
+        outputs.append((
+            [(p.pin_number, p.pad_name, p.pin_name, p.net_name) for p in pins],
+            footprint_file.read_text(),
+        ))
+
+    assert outputs[0] == outputs[1]
+
+
+def test_unmatched_sheets_are_all_reported_in_one_error(sheet_board) -> None:
+    board = sheet_board([
+        *SHEET_PADS,
+        ("U7", "SIG_X", "/New Sheet/"),
+        ("U7", "SIG_Y", "/New Sheet/"),
+        ("U3", "SIG_Z", "/Another Sheet/"),
+        ("H9", "SIG_W", ""),
+    ])
+
+    with pytest.raises(gki.UnitAssignmentError) as error:
+        gki.extract_pcb_pins(board, CTRL_ADC_RULES)
+
+    lines = str(error.value).splitlines()
+    assert lines[1:] == [
+        "  (no sheet): 1 pin, e.g. H9",
+        "  '/Another Sheet/': 1 pin, e.g. U3",
+        "  '/New Sheet/': 2 pins, e.g. U7",
+    ]
+
+
+def test_power_unit_pins_need_no_sheet_match(sheet_board, tmp_path) -> None:
+    board = sheet_board([*SHEET_PADS, ("U7", "GND", "/Board Power/")])
+
+    rows = unit_csv_rows(board, tmp_path, POWER_CTRL_ADC_RULES)
+
+    assert ("POWER", "U7:GND") in [(row[0], row[1]) for row in rows]
+
+
+def test_units_that_get_no_pins_are_all_reported_in_table_order(sheet_board) -> None:
+    board = sheet_board([("J1", "SDA", CTRL_SHEET)])
+
+    with pytest.raises(gki.UnitAssignmentError) as error:
+        gki.extract_pcb_pins(board, POWER_CTRL_ADC_RULES)
+
+    assert str(error.value) == (
+        "these [[unit]] tables in the pin rules get no pins: 'POWER', 'ADC'"
+    )
+
+
+def test_unit_whose_sheet_holds_only_power_pins_gets_no_pins(sheet_board) -> None:
+    board = sheet_board([
+        ("H1", "+5V", ADC1_SHEET),
+        ("H1", "GND", ADC1_SHEET),
+        ("J1", "SDA", CTRL_SHEET),
+    ])
+
+    with pytest.raises(gki.UnitAssignmentError, match="get no pins: 'ADC'$"):
+        gki.extract_pcb_pins(board, POWER_CTRL_ADC_RULES)
+
+
+def test_power_unit_without_power_pins_gets_no_pins(sheet_board) -> None:
+    board = sheet_board(SHEET_PADS)
+
+    with pytest.raises(gki.UnitAssignmentError, match="get no pins: 'POWER'$"):
+        gki.extract_pcb_pins(board, POWER_CTRL_ADC_RULES)
+
+
+def test_unmatched_sheet_error_wins_over_unit_without_pins(sheet_board) -> None:
+    board = sheet_board([("J1", "SDA", CTRL_SHEET), ("U7", "SIG_X", "/New Sheet/")])
+
+    with pytest.raises(gki.UnitAssignmentError) as error:
+        gki.extract_pcb_pins(board, CTRL_ADC_RULES)
+
+    assert str(error.value).startswith("no [[unit]] table in the pin rules matches")
+    assert "get no pins" not in str(error.value)
+
+
+UNIT_RULES_TOML = r"""
+power_unit = "POWER"
+
+[[rule]]
+pattern = '^\+\d+V$'
+type = "power_in"
+power = "rail"
+
+[[rule]]
+pattern = '^GND$'
+type = "power_in"
+power = "ground"
+
+[[unit]]
+name = "POWER"
+
+[[unit]]
+name = "CTRL"
+sheets = ['^/Control Header/']
+
+[[unit]]
+name = "ADC"
+sheets = ['^/ADC/']
+"""
+
+USB_UNIT_TOML = """
+[[unit]]
+name = "USB"
+sheets = ['^/USB/']
+"""
+
+
+@pytest.fixture
+def unit_rules_file(tmp_path: Path) -> Path:
+    path = tmp_path / "rules.toml"
+    path.write_text(UNIT_RULES_TOML)
+    return path
+
+
+@pytest.fixture
+def empty_unit_rules_file(tmp_path: Path) -> Path:
+    """The unit rules plus a USB unit that no sheet of the test boards matches."""
+    path = tmp_path / "empty-unit-rules.toml"
+    path.write_text(UNIT_RULES_TOML + USB_UNIT_TOML)
+    return path
+
+
+def run_with_units(run_main, tmp_path: Path, rules_path: Path, *args: str) -> int:
+    return run_main(
+        str(tmp_path / "dut"),
+        "--symbol-name",
+        "DUT",
+        "--pin-rules",
+        str(rules_path),
+        *args,
+    )
+
+
+def assert_no_output_files(tmp_path: Path) -> None:
+    assert not (tmp_path / "dut.csv").exists()
+    assert not (tmp_path / "dut.kicad_mod").exists()
+
+
+def test_main_assigns_units_from_rules_file(
+    run_main, sheet_board, unit_rules_file, tmp_path, capsys
+) -> None:
+    FakeKiCad.board = sheet_board(POWER_SHEET_PADS + SHEET_PADS)
+
+    status = run_with_units(run_main, tmp_path, unit_rules_file, "--cluster-power")
+
+    assert status == 0
+    rows = read_csv_rows(tmp_path / "dut.csv")
+    assert [row[0] for row in rows] == ["POWER"] * 4 + ["CTRL"] * 3 + ["ADC"] * 3
+    assert "  Units: ['POWER', 'CTRL', 'ADC']\n" in capsys.readouterr().out
+    pads = read_footprint_pads(tmp_path / "dut.kicad_mod")
+    assert [number for number, _, _ in pads] == list(range(1, 11))
+
+
+def test_main_prints_sheet_to_unit_mapping(
+    run_main, sheet_board, unit_rules_file, tmp_path, capsys
+) -> None:
+    FakeKiCad.board = sheet_board(POWER_SHEET_PADS + SHEET_PADS)
+
+    status = run_with_units(run_main, tmp_path, unit_rules_file, "--print-pins")
+
+    assert status == 0
+    out = capsys.readouterr().out
+    mapping = out.split("Sheet to Unit mapping:\n", 1)[1].splitlines()
+    assert mapping == [
+        "  POWER: (power pins)",
+        f"  CTRL: {CTRL_SHEET}",
+        f"  ADC: {ADC1_SHEET}",
+        f"  ADC: {ADC2_SHEET}",
+    ]
+    assert_no_output_files(tmp_path)
+
+
+def test_main_rejects_pins_on_unmatched_sheet_before_writing(
+    run_main, sheet_board, unit_rules_file, tmp_path, capsys
+) -> None:
+    FakeKiCad.board = sheet_board([*SHEET_PADS, ("U7", "SIG_X", "/New Sheet/")])
+
+    status = run_with_units(run_main, tmp_path, unit_rules_file)
+
+    assert status == 1
+    out = capsys.readouterr().out
+    assert "Error: " in out
+    assert "'/New Sheet/': 1 pin, e.g. U7" in out
+    assert_no_output_files(tmp_path)
+
+
+def test_main_rejects_unit_without_pins_before_writing(
+    run_main, sheet_board, empty_unit_rules_file, tmp_path, capsys
+) -> None:
+    FakeKiCad.board = sheet_board(POWER_SHEET_PADS + SHEET_PADS)
+
+    status = run_with_units(run_main, tmp_path, empty_unit_rules_file)
+
+    assert status == 1
+    assert (
+        "Error: these [[unit]] tables in the pin rules get no pins: 'USB'"
+        in capsys.readouterr().out
+    )
+    assert_no_output_files(tmp_path)
+
+
+def test_main_rejects_units_when_no_pad_is_selected(
+    run_main, sheet_board, unit_rules_file, tmp_path, capsys
+) -> None:
+    FakeKiCad.board = sheet_board([])
+
+    status = run_with_units(run_main, tmp_path, unit_rules_file)
+
+    assert status == 1
+    assert (
+        "Error: these [[unit]] tables in the pin rules get no pins: "
+        "'POWER', 'CTRL', 'ADC'" in capsys.readouterr().out
+    )
+    assert_no_output_files(tmp_path)
+
+
+def test_single_unit_ignores_unit_without_pins(
+    run_main, sheet_board, empty_unit_rules_file, tmp_path
+) -> None:
+    FakeKiCad.board = sheet_board(POWER_SHEET_PADS + SHEET_PADS)
+
+    status = run_with_units(run_main, tmp_path, empty_unit_rules_file, "--single-unit")
+
+    assert status == 0
+    assert [row[0] for row in read_csv_rows(tmp_path / "dut.csv")] == ["DUT"] * 10
+
+
+def test_main_asks_to_save_board_when_footprint_is_not_in_board_file(
+    run_main, sheet_board, unit_rules_file, tmp_path, capsys
+) -> None:
+    FakeKiCad.board = sheet_board(SHEET_PADS, unsaved=("H2",))
+
+    status = run_with_units(run_main, tmp_path, unit_rules_file)
+
+    assert status == 1
+    out = capsys.readouterr().out
+    assert (
+        f"Error: {tmp_path / BOARD_FILENAME}: footprint H2 is not in the saved board"
+        in out
+    )
+    assert "save the board in KiCad" in out
+    assert_no_output_files(tmp_path)
+
+
+def test_main_reports_missing_board_file(
+    run_main, sheet_board, unit_rules_file, tmp_path, capsys
+) -> None:
+    FakeKiCad.board = sheet_board(SHEET_PADS, saved=False)
+
+    status = run_with_units(run_main, tmp_path, unit_rules_file)
+
+    assert status == 1
+    assert (
+        f"Error: {tmp_path / BOARD_FILENAME}: cannot read board file"
+        in capsys.readouterr().out
+    )
+    assert_no_output_files(tmp_path)
+
+
+def test_single_unit_overrides_unit_config_without_reading_board_file(
+    run_main, sheet_board, unit_rules_file, tmp_path
+) -> None:
+    FakeKiCad.board = sheet_board(
+        [*SHEET_PADS, ("U7", "SIG_X", "/New Sheet/")], saved=False
+    )
+
+    status = run_with_units(run_main, tmp_path, unit_rules_file, "--single-unit")
+
+    assert status == 0
+    rows = read_csv_rows(tmp_path / "dut.csv")
+    assert [row[0] for row in rows] == ["DUT"] * 5
+    assert [row[2] for row in rows] == ["1", "2", "3", "4", "5"]
+
+
+def test_main_waits_long_enough_for_large_boards(run_main, fake_board, tmp_path) -> None:
+    fake_board(MAIN_PADS)
+    # Without --symbol-name, main reads the project name and then reconnects.
+    FakeKiCad.board = SimpleNamespace(get_project=lambda: SimpleNamespace(name="DUT"))
+
+    status = run_main(str(tmp_path / "dut"))
+
+    assert status == 0
+    assert FakeKiCad.timeouts_ms == [kf.KICAD_TIMEOUT_MS] * 2

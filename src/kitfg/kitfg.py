@@ -15,6 +15,9 @@ from kipy.proto.board.board_types_pb2 import PadType
 import kitfg.config as kfc
 from kitfg.pin_rules import NO_NET
 
+# kipy's 2 s default is too short for KiCad to list a large board's footprints.
+KICAD_TIMEOUT_MS = 30_000
+
 # Pin data structure for symbol generation
 PinInfo = namedtuple(
     "PinInfo",

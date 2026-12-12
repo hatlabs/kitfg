@@ -21,7 +21,7 @@ def main():
     args = parse_args()
     config = kfconfig.parse_config(args.config.name)
 
-    board = kipy.KiCad().get_board()
+    board = kipy.KiCad(timeout_ms=kf.KICAD_TIMEOUT_MS).get_board()
     footprints = kf.get_annotation_footprints(board)
     annotation_positions = kf.get_annotation_positions(footprints)
     edge = kf.get_edge(board)

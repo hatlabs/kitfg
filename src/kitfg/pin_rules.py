@@ -83,10 +83,37 @@ class PinRule:
 
 
 @dataclass(frozen=True)
+class UnitSpec:
+    """A symbol unit taking pins from sheets matching `sheets` (re.search, any case)."""
+
+    name: str
+    sheets: tuple[re.Pattern[str], ...]
+
+
+@dataclass(frozen=True)
+class UnitMap:
+    """Units in table order; the first unit with a matching sheet regex wins."""
+
+    units: tuple[UnitSpec, ...]
+    power_unit: str | None = None
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(unit.name for unit in self.units)
+
+    def unit_for_sheet(self, sheet_name: str) -> str | None:
+        for unit in self.units:
+            if any(regex.search(sheet_name) for regex in unit.sheets):
+                return unit.name
+        return None
+
+
+@dataclass(frozen=True)
 class PinRules:
     """Ordered rules; the first rule matching a net's leaf name classifies it."""
 
     rules: tuple[PinRule, ...]
+    units: UnitMap | None = None
 
     def classify(self, net_name: str) -> PinClassification:
         leaf = get_net_leaf_name(net_name)
@@ -135,10 +162,14 @@ class PinRulesError(Exception):
 RULE_KEY = "rule"
 REQUIRED_RULE_KEYS = ("pattern", "type")
 RULE_KEYS = (*REQUIRED_RULE_KEYS, "power")
+UNIT_KEY = "unit"
+POWER_UNIT_KEY = "power_unit"
+TOP_LEVEL_KEYS = (RULE_KEY, UNIT_KEY, POWER_UNIT_KEY)
+UNIT_KEYS = ("name", "sheets")
 
 
 def load_pin_rules(path: pathlib.Path) -> PinRules:
-    """Read and validate a TOML file of [[rule]] tables."""
+    """Read and validate a TOML file of [[rule]] and optional [[unit]] tables."""
     try:
         data = path.read_bytes()
     except OSError as e:
@@ -149,9 +180,10 @@ def load_pin_rules(path: pathlib.Path) -> PinRules:
         raise PinRulesError(f"{path}: invalid TOML: {e}") from e
 
     for key in document:
-        if key != RULE_KEY:
+        if key not in TOP_LEVEL_KEYS:
             raise PinRulesError(
-                f"{path}: unknown top-level key '{key}'; expected only '{RULE_KEY}'"
+                f"{path}: unknown top-level key '{key}'; "
+                f"expected {', '.join(TOP_LEVEL_KEYS)}"
             )
     tables: object = document.get(RULE_KEY, [])
     if not isinstance(tables, list):
@@ -167,7 +199,78 @@ def load_pin_rules(path: pathlib.Path) -> PinRules:
             rules.append(parse_rule(table))
         except ValueError as e:
             raise PinRulesError(f"{path}: rule {number}: {e}") from e
-    return PinRules(tuple(rules))
+    return PinRules(tuple(rules), load_units(path, document))
+
+
+def load_units(path: pathlib.Path, document: dict[str, object]) -> UnitMap | None:
+    power_unit = document.get(POWER_UNIT_KEY)
+    if power_unit is not None and not isinstance(power_unit, str):
+        raise PinRulesError(
+            f"{path}: {POWER_UNIT_KEY}: must be a string, "
+            f"not {type(power_unit).__name__}"
+        )
+    tables: object = document.get(UNIT_KEY, [])
+    if not isinstance(tables, list):
+        raise PinRulesError(
+            f"{path}: '{UNIT_KEY}' must be an array of tables, written [[{UNIT_KEY}]]"
+        )
+    if not tables:
+        if power_unit is not None:
+            raise PinRulesError(
+                f"{path}: {POWER_UNIT_KEY}: given but there are no [[{UNIT_KEY}]] tables"
+            )
+        return None
+
+    units: list[UnitSpec] = []
+    for number, table in enumerate(cast(list[object], tables), 1):
+        try:
+            unit = parse_unit(table, power_unit)
+            if unit.name in (seen.name for seen in units):
+                raise ValueError(f"duplicate name '{unit.name}'")
+        except ValueError as e:
+            raise PinRulesError(f"{path}: unit {number}: {e}") from e
+        units.append(unit)
+    unit_map = UnitMap(tuple(units), power_unit)
+    if power_unit is not None and power_unit not in unit_map.names:
+        raise PinRulesError(
+            f"{path}: {POWER_UNIT_KEY}: '{power_unit}' names no unit; "
+            f"expected one of {', '.join(unit_map.names)}"
+        )
+    return unit_map
+
+
+def parse_unit(item: object, power_unit: str | None) -> UnitSpec:
+    if not isinstance(item, dict):
+        raise ValueError("must be a table")
+    table = cast(dict[str, object], item)  # TOML table keys are always strings
+    for key in table:
+        if key not in UNIT_KEYS:
+            raise ValueError(f"unknown key '{key}'; expected {', '.join(UNIT_KEYS)}")
+    if "name" not in table:
+        raise ValueError("missing 'name'")
+    name = table["name"]
+    if not isinstance(name, str):
+        raise ValueError(f"'name' must be a string, not {type(name).__name__}")
+    if not name:
+        raise ValueError("'name' must not be empty")
+
+    patterns: object = table.get("sheets", [])
+    if not isinstance(patterns, list):
+        raise ValueError(
+            f"'sheets' must be a list of strings, not {type(patterns).__name__}"
+        )
+    regexes: list[re.Pattern[str]] = []
+    for number, pattern in enumerate(cast(list[object], patterns), 1):
+        if not isinstance(pattern, str) or not pattern:
+            raise ValueError(f"sheets entry {number} must be a non-empty string")
+        try:
+            regexes.append(re.compile(pattern, re.IGNORECASE))
+        except re.error as e:
+            raise ValueError(f"invalid sheet pattern '{pattern}': {e}") from e
+    # Only the power unit can get pins without a sheet match.
+    if not regexes and name != power_unit:
+        raise ValueError(f"no sheets; only {POWER_UNIT_KEY} may omit 'sheets'")
+    return UnitSpec(name, tuple(regexes))
 
 
 def parse_rule(item: object) -> PinRule:
