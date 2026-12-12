@@ -9,6 +9,7 @@ import kipy.board_types as kbt
 import shapely
 import shapely.geometry as sg
 from kipy.geometry import Vector2
+from kipy.proto.board.board_commands_pb2 import BoardOriginType
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import PadType
 
@@ -293,6 +294,11 @@ def get_edge(board: kipy.board.Board) -> sg.LinearRing:
     outline_mm = shapely.simplify(outline_mm, 0.01)
 
     return outline_mm
+
+
+def get_grid_origin_mm(board: kipy.board.Board) -> tuple[float, float]:
+    origin = board.get_origin(BoardOriginType.BOT_GRID)
+    return (origin.x / 1e6, origin.y / 1e6)
 
 
 def get_annotation_positions(

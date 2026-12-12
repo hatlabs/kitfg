@@ -550,6 +550,11 @@ def write_kicad_footprint(
     footprint.setDescription(f"Test fixture footprint for {symbol_name}")
     footprint.setTags("test fixture dut")
 
+    # Footprint coordinates are relative to the board's grid origin, so the
+    # designer chooses the anchor; an unset grid origin is the page origin.
+    origin_x, origin_y = kf.get_grid_origin_mm(board)
+    print(f"  Footprint origin (board grid origin): {origin_x:.2f}, {origin_y:.2f} mm")
+
     # Extract board outline from Edge.Cuts layer
     try:
         board_outline = kf.get_edge(board)
@@ -567,8 +572,8 @@ def write_kicad_footprint(
                 # Invert Y coordinates for KiCad coordinate system
                 footprint.append(
                     Line(
-                        start=[start_point[0], -start_point[1]],
-                        end=[end_point[0], -end_point[1]],
+                        start=[start_point[0] - origin_x, -start_point[1] - origin_y],
+                        end=[end_point[0] - origin_x, -end_point[1] - origin_y],
                         layer="F.Fab",
                         width=0.1,
                     )
@@ -588,7 +593,7 @@ def write_kicad_footprint(
             number=pin.pin_number,
             type=Pad.TYPE_THT,
             shape=Pad.SHAPE_CIRCLE,
-            at=[pos_x, pos_y],
+            at=[pos_x - origin_x, pos_y - origin_y],
             size=[pad_size, pad_size],
             drill=pad_drill,
             layers=Pad.LAYERS_THT,

@@ -26,6 +26,8 @@ kitfg example_config.toml output
 
 # DUT symbol input and footprint generation (writes output/dut.csv and output/dut.kicad_mod)
 generate-kipart-input output/dut --symbol-name "MyPCB"
+#   the footprint is anchored at the board's grid origin: set it (Place → Grid Origin,
+#   usually the board centre) before generating; the run prints the origin it used
 #   --print-pins           print the extracted pins instead of writing files
 #   --pad-drill MM         footprint pad drill diameter (default 1.0)
 #   --pad-size MM          footprint pad copper diameter (default 1.6)
@@ -94,7 +96,7 @@ The codebase is organized into these modules:
   - `build_uuid_mappings()`: Without unit tables, names one unit per schematic footprint from the UUIDs of its sheet path (`Unit-0a:07`); footprints without a symbol share `Unit-root`
   - `assign_configured_units()`: With `[[unit]]` tables (and no `--single-unit`), sets each pin's unit after numbering: power-role pins to `power_unit` when set, others to the first unit matching the footprint's sheet name; unmatched sheets or footprints missing from the saved board raise `UnitAssignmentError`, which `main()` reports before writing files
   - `write_kipart_csv()`: Writes the multi-unit KiPart CSV with type and side from the given `PinRules` (its `pin_side`, when set, for every pin; `--single-unit` always puts pins on the left), optionally naming every power-role pin by its net and hiding repeated `power_in` power pins; with configured units, rows are grouped in unit-table order, because KiPart numbers units by first appearance
-  - `write_kicad_footprint()`: Writes THT pads at the pad positions plus the board outline on F.Fab
+  - `write_kicad_footprint()`: Writes THT pads plus the board outline on F.Fab, placed relative to the board's grid origin (Place → Grid Origin; an unset grid origin is the page origin). The CSV and `--print-pins` keep page coordinates
 
 ### `pin_rules.py` (Pin Classification Rules)
 - `PinRules`: ordered `PinRule`s (regex `pattern`, KiPart `type`, optional `power` role `rail`/`ground`), plus optional `units` and `pin_side` (a `PinSide`, overriding every pin's derived side); `classify()` matches the net's last path segment with case-insensitive `re.search`, first match wins, and falls back to `passive` with no role; empty names, `NO_NET` pads and KiCad `unconnected-(…)` nets skip the rules and get the fallback
