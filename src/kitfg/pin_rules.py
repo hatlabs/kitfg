@@ -30,8 +30,17 @@ class PowerRole(enum.StrEnum):
     GROUND = "ground"
 
 
-SIGNAL_SIDE = "left"
-POWER_SIDES = {PowerRole.RAIL: "top", PowerRole.GROUND: "bottom"}
+class PinSide(enum.StrEnum):
+    """KiPart 2.8.0's canonical pin sides; its aliases are deliberately not accepted."""
+
+    LEFT = "left"
+    RIGHT = "right"
+    TOP = "top"
+    BOTTOM = "bottom"
+
+
+SIGNAL_SIDE = PinSide.LEFT
+POWER_SIDES = {PowerRole.RAIL: PinSide.TOP, PowerRole.GROUND: PinSide.BOTTOM}
 
 # Pin numbering order: rails first, then signals, grounds last.
 SORT_PRIORITIES: dict[PowerRole | None, int] = {
@@ -110,10 +119,15 @@ class UnitMap:
 
 @dataclass(frozen=True)
 class PinRules:
-    """Ordered rules; the first rule matching a net's leaf name classifies it."""
+    """Ordered rules; the first rule matching a net's leaf name classifies it.
+
+    pin_side, when set, puts every pin on that side instead of the side its
+    classification gives.
+    """
 
     rules: tuple[PinRule, ...]
     units: UnitMap | None = None
+    pin_side: PinSide | None = None
 
     def classify(self, net_name: str) -> PinClassification:
         leaf = get_net_leaf_name(net_name)
@@ -164,7 +178,8 @@ REQUIRED_RULE_KEYS = ("pattern", "type")
 RULE_KEYS = (*REQUIRED_RULE_KEYS, "power")
 UNIT_KEY = "unit"
 POWER_UNIT_KEY = "power_unit"
-TOP_LEVEL_KEYS = (RULE_KEY, UNIT_KEY, POWER_UNIT_KEY)
+PIN_SIDE_KEY = "pin_side"
+TOP_LEVEL_KEYS = (RULE_KEY, UNIT_KEY, POWER_UNIT_KEY, PIN_SIDE_KEY)
 UNIT_KEYS = ("name", "sheets")
 
 
@@ -199,7 +214,23 @@ def load_pin_rules(path: pathlib.Path) -> PinRules:
             rules.append(parse_rule(table))
         except ValueError as e:
             raise PinRulesError(f"{path}: rule {number}: {e}") from e
-    return PinRules(tuple(rules), load_units(path, document))
+    return PinRules(
+        tuple(rules), load_units(path, document), load_pin_side(path, document)
+    )
+
+
+def load_pin_side(path: pathlib.Path, document: dict[str, object]) -> PinSide | None:
+    value = document.get(PIN_SIDE_KEY)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise PinRulesError(
+            f"{path}: {PIN_SIDE_KEY}: must be a string, not {type(value).__name__}"
+        )
+    try:
+        return parse_enum(PinSide, value, "side")
+    except ValueError as e:
+        raise PinRulesError(f"{path}: {PIN_SIDE_KEY}: {e}") from e
 
 
 def load_units(path: pathlib.Path, document: dict[str, object]) -> UnitMap | None:

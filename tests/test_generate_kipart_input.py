@@ -1,3 +1,4 @@
+import dataclasses
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from kitfg.pin_rules import (
     PinRule,
     PinRules,
     PinRulesError,
+    PinSide,
     PinType,
     PowerRole,
     UnitMap,
@@ -389,6 +391,61 @@ def test_single_unit_puts_custom_rail_left(fake_board, tmp_path) -> None:
         ("TP2:PICO_3V3", "1", "left", "power_in"),
         ("TP1:SIG_A", "2", "left", "passive"),
     ]
+
+
+RIGHT_SIDE_RULES = dataclasses.replace(BUILTIN_PIN_RULES, pin_side=PinSide.RIGHT)
+
+
+def test_pin_side_puts_every_pin_on_that_side_and_changes_nothing_else(
+    fake_board, tmp_path
+) -> None:
+    pads = [("TP1", "SIG_A"), ("TP2", "GND"), ("TP3", "+5V"), ("TP4", "+5V")]
+    derived = write_csv_rows(
+        fake_board, tmp_path, pads, BUILTIN_PIN_RULES, cluster_power=True
+    )
+    right = write_csv_rows(
+        fake_board, tmp_path, pads, RIGHT_SIDE_RULES, cluster_power=True
+    )
+
+    assert [(row[1], row[3], row[5]) for row in derived] == [
+        ("+5V", "top", ""),
+        ("+5V", "top", "Y"),
+        ("TP1:SIG_A", "left", ""),
+        ("GND", "bottom", ""),
+    ]
+    assert [row[3] for row in right] == ["right"] * len(pads)
+    assert [row[:3] + row[4:] for row in right] == [
+        row[:3] + row[4:] for row in derived
+    ]
+
+
+def test_pin_side_leaves_pin_numbers_and_footprint_unchanged(
+    fake_board, tmp_path
+) -> None:
+    fake_board(NUMBERING_PADS)
+    outputs = []
+    for rules in (BUILTIN_PIN_RULES, RIGHT_SIDE_RULES):
+        pins, _, _ = gki.extract_pcb_pins(None, rules)
+        footprint_file = tmp_path / "dut.kicad_mod"
+        gki.write_kicad_footprint(pins, "DUT", footprint_file, board=None)
+        outputs.append((
+            [(p.pin_number, p.pad_name, p.pin_name, p.net_name) for p in pins],
+            footprint_file.read_text(),
+        ))
+
+    assert outputs[0] == outputs[1]
+
+
+def test_single_unit_ignores_pin_side(fake_board, tmp_path) -> None:
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("TP1", "SIG_A"), ("TP2", "GND"), ("TP3", "+5V")],
+        RIGHT_SIDE_RULES,
+        single_unit=True,
+    )
+
+    assert [row[3] for row in rows] == ["left"] * 3
 
 
 @pytest.mark.parametrize(
@@ -1017,3 +1074,40 @@ def test_main_waits_long_enough_for_large_boards(run_main, fake_board, tmp_path)
 
     assert status == 0
     assert FakeKiCad.timeouts_ms == [kf.KICAD_TIMEOUT_MS] * 2
+
+
+def test_main_puts_every_pin_on_pin_side_from_rules_file(
+    run_main, sheet_board, unit_rules_file, tmp_path
+) -> None:
+    FakeKiCad.board = sheet_board(POWER_SHEET_PADS + SHEET_PADS)
+    assert run_with_units(run_main, tmp_path, unit_rules_file, "--cluster-power") == 0
+    derived = read_csv_rows(tmp_path / "dut.csv")
+    derived_footprint = (tmp_path / "dut.kicad_mod").read_text()
+    right_path = tmp_path / "right-rules.toml"
+    right_path.write_text('pin_side = "right"\n' + UNIT_RULES_TOML)
+
+    status = run_with_units(run_main, tmp_path, right_path, "--cluster-power")
+
+    assert status == 0
+    rows = read_csv_rows(tmp_path / "dut.csv")
+    assert {row[3] for row in derived} == {"top", "bottom", "left"}
+    assert [row[3] for row in rows] == ["right"] * 10
+    assert [row[:3] + row[4:] for row in rows] == [
+        row[:3] + row[4:] for row in derived
+    ]
+    assert (tmp_path / "dut.kicad_mod").read_text() == derived_footprint
+
+
+def test_main_single_unit_ignores_pin_side_from_rules_file(
+    run_main, fake_board, tmp_path
+) -> None:
+    fake_board(MAIN_PADS)
+    rules_path = tmp_path / "rules.toml"
+    rules_path.write_text('pin_side = "right"\n' + CUSTOM_RULES_TOML)
+
+    status = run_main(
+        str(tmp_path / "dut"), "--pin-rules", str(rules_path), "--single-unit"
+    )
+
+    assert status == 0
+    assert [row[3] for row in read_csv_rows(tmp_path / "dut.csv")] == ["left"] * 5
