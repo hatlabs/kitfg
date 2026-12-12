@@ -188,7 +188,9 @@ def parse_rule(item: object) -> PinRule:
 
     pattern = values["pattern"]
     pin_type = parse_enum(PinType, values["type"], "type")
-    power = parse_enum(PowerRole, values["power"], "power") if "power" in values else None
+    power = (
+        parse_enum(PowerRole, values["power"], "power") if "power" in values else None
+    )
     try:
         return PinRule(pattern, pin_type, power)
     except re.error as e:
@@ -203,4 +205,6 @@ def parse_enum(enum_type: type[E], value: str, key: str) -> E:
         return enum_type(value)
     except ValueError:
         choices = ", ".join(member.value for member in enum_type)
-        raise ValueError(f"unknown {key} '{value}'; expected one of {choices}") from None
+        raise ValueError(
+            f"unknown {key} '{value}'; expected one of {choices}"
+        ) from None

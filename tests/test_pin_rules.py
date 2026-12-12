@@ -91,7 +91,9 @@ def test_first_matching_rule_wins() -> None:
 
 def test_rules_match_case_insensitively_against_leaf_only() -> None:
     rules = PinRules((PinRule(r"^P\d+r\d+$", PinType.BIDIRECTIONAL),))
-    assert rules.classify("/Sheet/p1r00") == PinClassification(PinType.BIDIRECTIONAL, None)
+    assert rules.classify("/Sheet/p1r00") == PinClassification(
+        PinType.BIDIRECTIONAL, None
+    )
     assert rules.classify("/P1R00/SIG") == PinClassification(PinType.PASSIVE, None)
 
 
@@ -150,19 +152,35 @@ VALID_RULE = '[[rule]]\npattern = "^GND"\ntype = "power_in"\npower = "ground"\n'
     [
         ("", None, "no rules"),
         ("rule = []\n", None, "no rules"),
-        ("[[rules]]\npattern = 'GND'\ntype = 'input'\n", None, "unknown top-level key 'rules'"),
+        (
+            "[[rules]]\npattern = 'GND'\ntype = 'input'\n",
+            None,
+            "unknown top-level key 'rules'",
+        ),
         ("[rule]\npattern = 'GND'\ntype = 'input'\n", None, "array of tables"),
         ("rule = ['GND']\n", 1, "must be a table"),
         ("[[rule]\npattern = 'GND'\n", None, "invalid TOML"),
         (VALID_RULE + "[[rule]]\ntype = 'input'\n", 2, "missing 'pattern'"),
         (VALID_RULE + "[[rule]]\npattern = 'X'\n", 2, "missing 'type'"),
-        (VALID_RULE + "[[rule]]\npattern = 'X'\ntype = 'input'\nside = 'top'\n", 2, "unknown key 'side'"),
+        (
+            VALID_RULE + "[[rule]]\npattern = 'X'\ntype = 'input'\nside = 'top'\n",
+            2,
+            "unknown key 'side'",
+        ),
         ("[[rule]]\npattern = 5\ntype = 'input'\n", 1, "'pattern' must be a string"),
         ("[[rule]]\npattern = 'X'\ntype = 1\n", 1, "'type' must be a string"),
-        ("[[rule]]\npattern = 'X'\ntype = 'power_in'\npower = true\n", 1, "'power' must be a string"),
+        (
+            "[[rule]]\npattern = 'X'\ntype = 'power_in'\npower = true\n",
+            1,
+            "'power' must be a string",
+        ),
         ("[[rule]]\npattern = '(GND'\ntype = 'input'\n", 1, "invalid pattern '(GND'"),
         ("[[rule]]\npattern = 'X'\ntype = 'pwr'\n", 1, "unknown type 'pwr'"),
-        ("[[rule]]\npattern = 'X'\ntype = 'power_in'\npower = 'vcc'\n", 1, "unknown power 'vcc'"),
+        (
+            "[[rule]]\npattern = 'X'\ntype = 'power_in'\npower = 'vcc'\n",
+            1,
+            "unknown power 'vcc'",
+        ),
     ],
 )
 def test_load_pin_rules_rejects_invalid_file(
