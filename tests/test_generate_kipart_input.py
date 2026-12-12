@@ -49,7 +49,11 @@ def make_pad(net_name: str, x_mm: float, pad_name: str = "1") -> SimpleNamespace
 def fake_board(monkeypatch: pytest.MonkeyPatch):
     """Patch the kitfg board accessors to serve the given (reference, net) pads."""
 
-    def install(pads: list[tuple[str, ...]], footprint=make_footprint) -> None:
+    def install(
+        pads: list[tuple[str, ...]],
+        footprint=make_footprint,
+        grid_origin: tuple[float, float] = (0.0, 0.0),
+    ) -> None:
         """Each pad is (reference, net, *extra); `footprint(reference, *extra)` makes its footprint."""
         pairs = [
             (make_pad(net, float(i)), footprint(ref, *extra))
@@ -60,6 +64,7 @@ def fake_board(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
             kf, "get_edge", lambda board: sg.LinearRing([(0, 0), (10, 0), (10, 5), (0, 5)])
         )
+        monkeypatch.setattr(kf, "get_grid_origin_mm", lambda board: grid_origin)
 
     return install
 
@@ -212,6 +217,44 @@ def test_csv_pins_and_footprint_pads_come_from_one_pin_list(
     assert {number: (x, y) for number, x, y in pads} == {
         p.pin_number: p.position for p in pins
     }
+
+
+def read_footprint_outline(path: Path) -> list[tuple[float, float]]:
+    pattern = r"\(fp_line \(start (\S+) (\S+)\)"
+    return [(float(x), float(y)) for x, y in re.findall(pattern, path.read_text())]
+
+
+def test_footprint_is_placed_relative_to_the_board_grid_origin(
+    fake_board, tmp_path
+) -> None:
+    fake_board(NUMBERING_PADS, grid_origin=(3.0, 4.0))
+    pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
+    footprint_path = tmp_path / "dut.kicad_mod"
+
+    gki.write_kicad_footprint(pins, "DUT", footprint_path, board=None)
+
+    pads = read_footprint_pads(footprint_path)
+    assert {number: (x, y) for number, x, y in pads} == {
+        p.pin_number: (p.position[0] - 3.0, p.position[1] - 4.0) for p in pins
+    }
+    assert read_footprint_outline(footprint_path) == [
+        (-3.0, -4.0),
+        (7.0, -4.0),
+        (7.0, -9.0),
+        (-3.0, -9.0),
+    ]
+
+
+def test_grid_origin_is_read_from_the_board_in_mm() -> None:
+    requested = []
+
+    class Board:
+        def get_origin(self, origin_type):
+            requested.append(origin_type)
+            return SimpleNamespace(x=3_000_000, y=-4_500_000)
+
+    assert kf.get_grid_origin_mm(Board()) == (3.0, -4.5)
+    assert requested == [kf.BoardOriginType.BOT_GRID]
 
 
 PICO_RAIL_RULES = PinRules((PinRule(r"^PICO_3V3$", PinType.POWER_IN, PowerRole.RAIL),))
