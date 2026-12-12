@@ -368,9 +368,11 @@ class FakeKiCad:
     """Stand-in for kipy.KiCad that records each connection attempt."""
 
     connections: ClassVar[list[str]] = []
+    timeouts_ms: ClassVar[list[int | None]] = []
 
-    def __init__(self) -> None:
+    def __init__(self, timeout_ms: int | None = None) -> None:
         FakeKiCad.connections.append("KiCad")
+        FakeKiCad.timeouts_ms.append(timeout_ms)
 
     board: ClassVar[object] = object()
 
@@ -382,6 +384,7 @@ class FakeKiCad:
 def run_main(monkeypatch: pytest.MonkeyPatch):
     """Run gki.main() with the given command-line arguments and a fake KiCad."""
     FakeKiCad.connections = []
+    FakeKiCad.timeouts_ms = []
     FakeKiCad.board = object()
     monkeypatch.setattr(gki, "kipy", SimpleNamespace(KiCad=FakeKiCad))
 
@@ -836,3 +839,14 @@ def test_single_unit_overrides_unit_config_without_reading_board_file(
     rows = read_csv_rows(tmp_path / "dut.csv")
     assert [row[0] for row in rows] == ["DUT"] * 5
     assert [row[2] for row in rows] == ["1", "2", "3", "4", "5"]
+
+
+def test_main_waits_long_enough_for_large_boards(run_main, fake_board, tmp_path) -> None:
+    fake_board(MAIN_PADS)
+    # Without --symbol-name, main reads the project name and then reconnects.
+    FakeKiCad.board = SimpleNamespace(get_project=lambda: SimpleNamespace(name="DUT"))
+
+    status = run_main(str(tmp_path / "dut"))
+
+    assert status == 0
+    assert FakeKiCad.timeouts_ms == [kf.KICAD_TIMEOUT_MS] * 2

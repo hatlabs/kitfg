@@ -615,7 +615,7 @@ def main():
 
     # Get the currently open KiCad board
     try:
-        board = kipy.KiCad().get_board()
+        board = kipy.KiCad(timeout_ms=kf.KICAD_TIMEOUT_MS).get_board()
     except Exception as e:
         print(
             "Error: Could not access KiCad board. Make sure KiCad PCB Editor is open."
@@ -634,7 +634,7 @@ def main():
                 else "Generated_Symbol"
             )
             # get_project() breaks subsequent get_footprints() calls, so get a fresh board connection
-            board = kipy.KiCad().get_board()
+            board = kipy.KiCad(timeout_ms=kf.KICAD_TIMEOUT_MS).get_board()
         except Exception:
             symbol_name = "Generated_Symbol"
 
