@@ -29,8 +29,9 @@ generate-kipart-input output/dut --symbol-name "MyPCB"
 #   --print-pins           print the extracted pins instead of writing files
 #   --pad-drill MM         footprint pad drill diameter (default 1.0)
 #   --pad-size MM          footprint pad copper diameter (default 1.6)
-#   --cluster-power        hide all but the first pin of each power net; hidden pins
-#                          join same-named global nets, so never use it for DUT parts
+#   --cluster-power        name power pins by net; hide all but the first power_in pin
+#                          of each power net; hidden pins join same-named global
+#                          nets, so never use it for DUT parts
 #   --single-unit          one unit named after the symbol, every pin on the left;
 #                          use for DUT parts, with kipart -s row
 #   --side {front,back}    only plated through-hole pads of footprints on that side
@@ -91,7 +92,7 @@ The codebase is organized into these modules:
   - `extract_pcb_pins()`: Collects testable pads via `kitfg.get_all_testable_pads_with_footprints()` and numbers pins in sorted order (rails first, grounds last, then by pin name), taking the power role from the given `PinRules`
   - `build_uuid_mappings()`: Without unit tables, names one unit per schematic footprint from the UUIDs of its sheet path (`Unit-0a:07`); footprints without a symbol share `Unit-root`
   - `assign_configured_units()`: With `[[unit]]` tables (and no `--single-unit`), sets each pin's unit after numbering: power-role pins to `power_unit` when set, others to the first unit matching the footprint's sheet name; unmatched sheets or footprints missing from the saved board raise `UnitAssignmentError`, which `main()` reports before writing files
-  - `write_kipart_csv()`: Writes the multi-unit KiPart CSV with type and side from the given `PinRules`, optionally clustering `power_in` pins that have a power role; with configured units, rows are grouped in unit-table order, because KiPart numbers units by first appearance
+  - `write_kipart_csv()`: Writes the multi-unit KiPart CSV with type and side from the given `PinRules`, optionally naming every power-role pin by its net and hiding repeated `power_in` power pins; with configured units, rows are grouped in unit-table order, because KiPart numbers units by first appearance
   - `write_kicad_footprint()`: Writes THT pads at the pad positions plus the board outline on F.Fab
 
 ### `pin_rules.py` (Pin Classification Rules)

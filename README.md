@@ -81,7 +81,7 @@ Specify a custom symbol name:
 generate-kipart-input my_pcb --symbol-name "MyCustomPCB"
 ```
 
-Name power pins by their net and hide all but the first pin of each power net:
+Name every power pin by its net instead of `REF:NET`, and hide all but the first `power_in` pin of each power net:
 
 ```shell
 generate-kipart-input my_pcb --cluster-power
@@ -89,7 +89,7 @@ generate-kipart-input my_pcb --cluster-power
 
 KiCad connects hidden `power_in` pins to the global net of the same name, not to the visible pin's wire. A DUT rail named `+5V` would then be joined to the adapter's own `+5V` around any switch or current limiter, with no ERC or DRC error. Use this option only for parts whose rails are meant to join the adapter's same-named nets; leave it off for DUT parts.
 
-Clustering applies only to `power_in` pins whose net has a power role, so the [pin classification rules](#pin-classification-rules) decide which pins are hidden and joined to same-named global nets; a broad rail rule can hide DUT pins you meant to keep separate. Power rules also set pin numbering, with rails first and grounds last, and the footprint's pad numbers follow the pin numbers. Adding, removing or changing a power rule therefore renumbers the pins and pads of a regenerated part.
+Every pin whose net has a power role, rail or ground, is named by its net whatever its type, so a rail typed `power_out` shows as `+12V` rather than `J3:+12V`. Only `power_in` pins are hidden, since KiCad joins hidden pins to a same-named global net only for `power_in`; repeated power pins of any other type all stay visible. The [pin classification rules](#pin-classification-rules) therefore decide which pins are hidden and joined to same-named global nets; a broad `power_in` rail rule can hide DUT pins you meant to keep separate. Power rules also set pin numbering, with rails first and grounds last, and the footprint's pad numbers follow the pin numbers. Adding, removing or changing a power rule therefore renumbers the pins and pads of a regenerated part.
 
 Put every pin on the left side of a single unit named after the symbol, instead of one unit per schematic footprint or the rules file's [units](#symbol-units), and keep the CSV row order when building the symbol. Use this for DUT parts:
 
@@ -213,7 +213,7 @@ This customization ensures the symbol accurately represents the DUT's functional
 The tool generates a KiPart-compatible CSV with the following initial features:
 
 - **Multi-unit symbols**: Each footprint becomes a symbol unit with UUID-based naming (e.g., `Unit-0a:07`), unless the rules file maps sheets to [named units](#symbol-units)
-- **Smart pin naming**: Uses `REF:NET` format (footprint reference + net name) with spaces replaced by underscores
+- **Smart pin naming**: Uses `REF:NET` format (footprint reference + net name) with spaces replaced by underscores; with `--cluster-power`, power pins use the net name alone
 - **Rule-based pin classification**: Each pin's type and power role come from the first [pin classification rule](#pin-classification-rules) that matches the last segment of its net name (`/Power/EN` is matched as `EN`); pins matching no rule are `passive`, so without `--pin-rules` every pin that is not a rail or a ground is `passive`
 - **Pin positioning**: Power rails on top, grounds on the bottom, other pins on the left. The built-in rules treat nets starting with `+` and containing `V` (`+3V3`, `+5V`) as rails and nets starting with a ground name such as `GND`, `AGND` or `VSS` as grounds
 

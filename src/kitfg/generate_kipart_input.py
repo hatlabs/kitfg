@@ -89,7 +89,7 @@ def parse_args() -> argparse.Namespace:
         "--cluster-power",
         action="store_true",
         help="Name power pins (GND, +nV, etc.) by net and hide all but the first "
-        "pin per net. Hidden power_in pins join the global net of the same name, "
+        "power_in pin per net. Hidden power_in pins join the global net of the same name, "
         "so use this only for parts whose rails are meant to join the adapter's "
         "same-named nets; leave it off for DUT parts",
     )
@@ -474,8 +474,7 @@ def write_kipart_csv(
     headers = ["Unit", "Name", "Pin", "Side", "Type", "Hidden"]
     rows = []
 
-    # Track seen power nets for clustering (key: net_name, value: True if first seen)
-    seen_power_nets: Dict[str, bool] = {}
+    seen_clusterable_nets: set[str] = set()
 
     for pin in pins:
         classification = rules.classify(pin.net_name)
@@ -485,16 +484,12 @@ def write_kipart_csv(
         display_name = pin.pin_name
         hidden = ""
 
-        if cluster_power and classification.clusterable:
-            # Use just the net name (without REF: prefix)
+        if cluster_power and classification.power is not None:
             display_name = pin.net_name
-
-            # Check if this is the first pin for this power net
-            if pin.net_name not in seen_power_nets:
-                seen_power_nets[pin.net_name] = True
-                hidden = ""  # First pin is visible
-            else:
-                hidden = "Y"  # Subsequent pins are hidden
+            if classification.clusterable:
+                if pin.net_name in seen_clusterable_nets:
+                    hidden = "Y"
+                seen_clusterable_nets.add(pin.net_name)
 
         # Replace spaces with underscores for KiPart compatibility
         display_name = display_name.replace(" ", "_")
