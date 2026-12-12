@@ -91,7 +91,7 @@ KiCad connects hidden `power_in` pins to the global net of the same name, not to
 
 Every pin whose net has a power role, rail or ground, is named by its net whatever its type, so a rail typed `power_out` shows as `+12V` rather than `J3:+12V`. Only `power_in` pins are hidden, since KiCad joins hidden pins to a same-named global net only for `power_in`; repeated power pins of any other type all stay visible. The [pin classification rules](#pin-classification-rules) therefore decide which pins are hidden and joined to same-named global nets; a broad `power_in` rail rule can hide DUT pins you meant to keep separate. Power rules also set pin numbering, with rails first and grounds last, and the footprint's pad numbers follow the pin numbers. Adding, removing or changing a power rule therefore renumbers the pins and pads of a regenerated part.
 
-Put every pin on the left side of a single unit named after the symbol, instead of one unit per schematic footprint or the rules file's [units](#symbol-units), and keep the CSV row order when building the symbol. Use this for DUT parts:
+Put every pin on the left side of a single unit named after the symbol, instead of one unit per schematic footprint or the rules file's [units](#symbol-units), and keep the CSV row order when building the symbol. The rules file's [`pin_side`](#pin-classification-rules) is ignored too. Use this for DUT parts:
 
 ```shell
 generate-kipart-input my_pcb --single-unit
@@ -145,11 +145,22 @@ type = "bidirectional"
 
 - `pattern`: a Python regular expression, matched with `re.search`, case-insensitively, against the last `/`-separated segment of the net name (`/Pico/P1r00` is matched as `P1r00`). A plain word matches anywhere in the name; anchor with `^` and `$` to match whole names. Single-quoted TOML strings need no backslash escaping.
 - `type`: one of `input`, `output`, `bidirectional`, `tri_state`, `passive`, `free`, `unspecified`, `power_in`, `power_out`, `open_collector`, `open_emitter`, `no_connect`. KiPart's aliases, such as `pwr`, are not accepted.
-- `power` (optional): `rail` or `ground`. Rails go on the top side and are numbered first, grounds go on the bottom and are numbered last, and all other pins go on the left and are numbered in between. `--single-unit` still puts every pin on the left.
+- `power` (optional): `rail` or `ground`. Rails go on the top side and are numbered first, grounds go on the bottom and are numbered last, and all other pins go on the left and are numbered in between. A top-level `pin_side` overrides these sides; `--single-unit` still puts every pin on the left.
 
 Rules are tried in order and the first match wins, so put specific rules such as `^PICO_3V3_EN$` above broad ones such as `3V3`. A net that matches no rule, an empty net name, a pad with no net and a net KiCad names `unconnected-(…)` for an unused schematic pin each give a `passive` pin on the left with no power role. The rules are not tried for the last three, so a rule such as `3V3` cannot make an unused `3V3` pin a rail. A rule with `type = "power_in"` and no `power` is allowed, but its pins are treated as signals for side, numbering and `--cluster-power`. See the warning under `--cluster-power` above about how power rules change pin numbering and clustering.
 
-The file is checked before KiCad is contacted. A file that cannot be read, is not valid TOML, has no rules, has a top-level key other than `rule`, `unit` and `power_unit`, or has a rule with a missing or unknown key, a non-string value, an invalid pattern, or an unknown `type` or `power` stops the run with an error naming the file and the rule number, and nothing is written.
+To put every pin on one side of its unit, set the optional top-level `pin_side` to `left`, `right`, `top` or `bottom`. It applies with or without [unit tables](#symbol-units) and changes only the side: pin numbers, pad numbers, types, units and `--cluster-power` stay as they are. TOML attaches a key written after a table to that table, so put `pin_side` above the first table; written below one, it is reported as an unknown key of that table. `--single-unit` ignores it.
+
+```toml
+pin_side = "right"
+
+[[rule]]
+pattern = '^GND'
+type = "power_in"
+power = "ground"
+```
+
+The file is checked before KiCad is contacted. A file that cannot be read, is not valid TOML, has no rules, has a top-level key other than `rule`, `unit`, `power_unit` and `pin_side`, has a `pin_side` other than `left`, `right`, `top` or `bottom`, or has a rule with a missing or unknown key, a non-string value, an invalid pattern, or an unknown `type` or `power` stops the run with an error naming the file and the rule number, and nothing is written.
 
 `scripts/merge_csv_mappings.py` keeps the old CSV's unit, side and type for every pin it matches by name, so after a merge a rule change reaches only the pins that are new in the regenerated CSV. To name units without a merge, define them in the rules file ([Symbol Units](#symbol-units)).
 

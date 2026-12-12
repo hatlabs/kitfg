@@ -10,6 +10,7 @@ from kitfg.pin_rules import (
     PinRule,
     PinRules,
     PinRulesError,
+    PinSide,
     PinType,
     PowerRole,
     UnitMap,
@@ -375,3 +376,42 @@ def test_load_pin_rules_rejects_invalid_units(
         assert f": {location}: " in message
     else:
         assert "unit 1:" not in message
+
+
+@pytest.mark.parametrize("side", ["left", "right", "top", "bottom"])
+def test_load_pin_rules_reads_pin_side(tmp_path: Path, side: str) -> None:
+    path = write_rules(tmp_path, f"pin_side = '{side}'\n" + UNIT_A + VALID_RULE)
+    rules = load_pin_rules(path)
+    assert rules.pin_side == PinSide(side)
+    assert rules.units == UnitMap((UnitSpec("A", sheets("^/A/")),))
+
+
+def test_load_pin_rules_without_pin_side_keeps_derived_sides(tmp_path: Path) -> None:
+    assert load_pin_rules(write_rules(tmp_path, VALID_RULE)).pin_side is None
+    assert BUILTIN_PIN_RULES.pin_side is None
+
+
+@pytest.mark.parametrize(
+    ("text", "location", "problem"),
+    [
+        (
+            "pin_side = 'middle'\n",
+            "pin_side",
+            "unknown side 'middle'; expected one of left, right, top, bottom",
+        ),
+        ("pin_side = 'Right'\n", "pin_side", "unknown side 'Right'"),
+        ("pin_side = 3\n", "pin_side", "must be a string, not int"),
+        # TOML puts a key written after a table into that table.
+        (VALID_RULE + "pin_side = 'right'\n", "rule 1", "unknown key 'pin_side'"),
+        (UNIT_A + "pin_side = 'right'\n", "unit 1", "unknown key 'pin_side'"),
+    ],
+)
+def test_load_pin_rules_rejects_invalid_pin_side(
+    tmp_path: Path, text: str, location: str, problem: str
+) -> None:
+    path = write_rules(tmp_path, text + VALID_RULE)
+    with pytest.raises(PinRulesError) as excinfo:
+        load_pin_rules(path)
+    message = str(excinfo.value)
+    assert message.startswith(f"{path}: {location}: ")
+    assert problem in message

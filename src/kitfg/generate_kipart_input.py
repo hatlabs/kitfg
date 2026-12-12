@@ -458,10 +458,11 @@ def write_kipart_csv(
 
     By default each footprint from the schematic becomes a unit named from its
     sheet path's UUIDs, footprints without a symbol share Unit-root, and pins
-    are placed by net type. With units configured in the rules, rows are grouped by unit in
-    table order, since kipart numbers units by first appearance. With
-    single_unit, every pin goes into one unit named after the symbol, on the
-    left side.
+    are placed by net type, or all on the rules' pin_side when it is set. With
+    units configured in the rules, rows are grouped by unit in table order,
+    since kipart numbers units by first appearance. With single_unit, every
+    pin goes into one unit named after the symbol, on the left side, whatever
+    pin_side says.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -478,7 +479,10 @@ def write_kipart_csv(
 
     for pin in pins:
         classification = rules.classify(pin.net_name)
-        pin_side = "left" if single_unit else classification.side
+        if single_unit:
+            pin_side = "left"
+        else:
+            pin_side = rules.pin_side or classification.side
 
         # Determine display name and hidden status
         display_name = pin.pin_name

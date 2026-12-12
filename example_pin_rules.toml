@@ -16,6 +16,13 @@
 #       power_in, power_out, open_collector, open_emitter, no_connect
 # power (optional): "rail" (top side, numbered first) or
 #       "ground" (bottom side, numbered last)
+#
+# pin_side (optional) puts every pin on one side of its unit instead: "left",
+# "right", "top" or "bottom". It changes no pin numbers. As a top-level key it
+# must be placed above the first [[rule]] table, or TOML puts it into the
+# table before it. --single-unit ignores it.
+#
+# pin_side = "right"
 
 [[rule]]
 pattern = '^(?:gnd|ground|vss|agnd|dgnd|pgnd|sgnd|earth|chassis|shield)'
