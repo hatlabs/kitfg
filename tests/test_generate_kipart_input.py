@@ -132,6 +132,26 @@ def test_clustered_csv_shows_first_pin_of_each_power_net(fake_board, tmp_path) -
     ]
 
 
+def test_clustered_csv_groups_each_ground_net_and_shows_its_first_pin(
+    fake_board, tmp_path
+) -> None:
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("TP4", "GND"), ("TP1", "AGND"), ("TP5", "SIG"), ("TP2", "GND"), ("TP3", "AGND")],
+        BUILTIN_PIN_RULES,
+        cluster_power=True,
+    )
+
+    assert [(row[1], row[2], row[3], row[5]) for row in rows] == [
+        ("TP5:SIG", "1", "left", ""),
+        ("AGND", "2", "bottom", ""),
+        ("AGND", "3", "bottom", "Y"),
+        ("GND", "4", "bottom", ""),
+        ("GND", "5", "bottom", "Y"),
+    ]
+
+
 def test_unclustered_csv_keeps_ref_net_names_and_hides_nothing(
     fake_board, tmp_path
 ) -> None:
