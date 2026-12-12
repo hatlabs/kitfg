@@ -304,21 +304,75 @@ def test_kicad_unconnected_net_keeps_its_name_and_is_passive_left(
     ]
 
 
-def test_power_out_rail_is_not_clustered(fake_board, tmp_path) -> None:
-    rules = PinRules((PinRule(r"^RPI_5V$", PinType.POWER_OUT, PowerRole.RAIL),))
+POWER_OUT_RAIL_RULES = PinRules((PinRule(r"^\+12V$", PinType.POWER_OUT, PowerRole.RAIL),))
 
+
+def test_clustered_power_out_rail_is_named_by_net_and_never_hidden(
+    fake_board, tmp_path
+) -> None:
     rows = write_csv_rows(
         fake_board,
         tmp_path,
-        [("TP1", "SIG"), ("TP3", "RPI_5V"), ("TP2", "RPI_5V")],
-        rules,
+        [("TP1", "SIG"), ("J5", "+12V"), ("J3", "+12V")],
+        POWER_OUT_RAIL_RULES,
         cluster_power=True,
     )
 
     assert [(row[1], row[2], row[3], row[4], row[5]) for row in rows] == [
-        ("TP2:RPI_5V", "1", "top", "power_out", ""),
-        ("TP3:RPI_5V", "2", "top", "power_out", ""),
+        ("+12V", "1", "top", "power_out", ""),
+        ("+12V", "2", "top", "power_out", ""),
         ("TP1:SIG", "3", "left", "passive", ""),
+    ]
+
+
+def test_unclustered_power_out_rail_keeps_ref_net_names(fake_board, tmp_path) -> None:
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("J5", "+12V"), ("J3", "+12V")],
+        POWER_OUT_RAIL_RULES,
+        cluster_power=False,
+    )
+
+    assert [(row[1], row[5]) for row in rows] == [("J3:+12V", ""), ("J5:+12V", "")]
+
+
+@pytest.mark.parametrize("pin_type", [PinType.POWER_OUT, PinType.PASSIVE])
+def test_clustered_ground_not_typed_power_in_is_named_by_net_and_never_hidden(
+    fake_board, tmp_path, pin_type: PinType
+) -> None:
+    rules = PinRules((PinRule(r"^GND$", pin_type, PowerRole.GROUND),))
+
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("TP2", "GND"), ("TP1", "GND")],
+        rules,
+        cluster_power=True,
+    )
+
+    assert [(row[1], row[3], row[4], row[5]) for row in rows] == [
+        ("GND", "bottom", str(pin_type), ""),
+        ("GND", "bottom", str(pin_type), ""),
+    ]
+
+
+def test_clustered_power_in_without_power_role_keeps_ref_net_names(
+    fake_board, tmp_path
+) -> None:
+    rules = PinRules((PinRule(r"^VBUS$", PinType.POWER_IN),))
+
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("TP2", "VBUS"), ("TP1", "VBUS")],
+        rules,
+        cluster_power=True,
+    )
+
+    assert [(row[1], row[3], row[4], row[5]) for row in rows] == [
+        ("TP1:VBUS", "left", "power_in", ""),
+        ("TP2:VBUS", "left", "power_in", ""),
     ]
 
 
@@ -459,6 +513,29 @@ def test_main_classifies_numbers_and_clusters_by_rules_file(
     ]
     pads = read_footprint_pads(tmp_path / "dut.kicad_mod")
     assert [number for number, _, _ in pads] == [1, 2, 3, 4, 5]
+
+
+def test_main_names_every_power_pin_by_net_but_hides_only_power_in_repeats(
+    run_main, fake_board, tmp_path
+) -> None:
+    fake_board([*MAIN_PADS, ("J5", "+12V"), ("J3", "+12V")])
+    rules_path = tmp_path / "rules.toml"
+    rules_path.write_text(
+        CUSTOM_RULES_TOML + "\n[[rule]]\npattern = '^\\+12V$'\ntype = 'power_out'\npower = 'rail'\n"
+    )
+
+    status = run_main(
+        str(tmp_path / "dut"), "--symbol-name", "DUT", "--pin-rules", str(rules_path), "--cluster-power"
+    )
+
+    assert status == 0
+    rows = read_csv_rows(tmp_path / "dut.csv")
+    assert [(row[1], row[4], row[5]) for row in rows if row[3] == "top"] == [
+        ("+12V", "power_out", ""),
+        ("+12V", "power_out", ""),
+        ("PICO_3V3", "power_in", ""),
+        ("PICO_3V3", "power_in", "Y"),
+    ]
 
 
 def test_main_uses_builtin_rules_without_pin_rules(run_main, fake_board, tmp_path) -> None:
