@@ -17,7 +17,6 @@ from kitfg.pin_rules import (
     NO_NET,
     PinRules,
     PinRulesError,
-    PinType,
     UnitMap,
     load_pin_rules,
 )
@@ -463,8 +462,7 @@ def write_kipart_csv(
     units configured in the rules, rows are grouped by unit in table order,
     since kipart numbers units by first appearance. With single_unit, every
     pin goes into one unit named after the symbol, on the left side, whatever
-    pin_side says. Only the first pin of a net keeps an output or power_out
-    type; the net's other pins are passive.
+    pin_side says.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -478,7 +476,6 @@ def write_kipart_csv(
     rows = []
 
     seen_clusterable_nets: set[str] = set()
-    driven_nets: set[str] = set()
 
     for pin in pins:
         classification = rules.classify(pin.net_name)
@@ -498,12 +495,6 @@ def write_kipart_csv(
                     hidden = "Y"
                 seen_clusterable_nets.add(pin.net_name)
 
-        pin_type = classification.type
-        if classification.drives_net:
-            if pin.net_name in driven_nets:
-                pin_type = PinType.PASSIVE
-            driven_nets.add(pin.net_name)
-
         # Replace spaces with underscores for KiPart compatibility
         display_name = display_name.replace(" ", "_")
 
@@ -512,7 +503,7 @@ def write_kipart_csv(
             display_name,
             str(pin.pin_number),
             pin_side,
-            str(pin_type),
+            str(classification.type),
             hidden,
         ]
         rows.append(row)
