@@ -183,7 +183,7 @@ sheets = ['^/Current Sense/']
 
 The order of the unit tables sets the unit numbers in the symbol. One sheet goes into one unit; a sheet cannot be split between units. Unit tables change only unit names and order: pin numbers, and so the footprint's pad numbers, are the same with and without them.
 
-kipy does not give sheet names, so they are read from the saved board file, matched to the open board's footprints by their symbol path. Save the board in KiCad before generating. The run stops without writing files when a footprint of the open board is not in the saved file, and when pins lie on a sheet that no unit matches; the error lists each unmatched sheet with a footprint on it, so a new sheet is never put into a unit silently. `--single-unit` ignores the unit tables and does not read the board file.
+kipy does not give sheet names, so they are read from the saved board file, matched to the open board's footprints by their symbol path. Save the board in KiCad before generating. The run stops without writing files when a footprint of the open board is not in the saved file, and when pins lie on a sheet that no unit matches; the error lists each unmatched sheet with a footprint on it, so a new sheet is never put into a unit silently. It also stops when a unit table gets no pins, including a `power_unit` with no power pins, since KiPart would leave that unit out and renumber every unit after it. `--single-unit` ignores the unit tables and does not read the board file.
 
 ### Customizing the Generated CSV
 

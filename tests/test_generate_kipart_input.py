@@ -693,6 +693,45 @@ def test_power_unit_pins_need_no_sheet_match(sheet_board, tmp_path) -> None:
     assert ("POWER", "U7:GND") in [(row[0], row[1]) for row in rows]
 
 
+def test_units_that_get_no_pins_are_all_reported_in_table_order(sheet_board) -> None:
+    board = sheet_board([("J1", "SDA", CTRL_SHEET)])
+
+    with pytest.raises(gki.UnitAssignmentError) as error:
+        gki.extract_pcb_pins(board, POWER_CTRL_ADC_RULES)
+
+    assert str(error.value) == (
+        "these [[unit]] tables in the pin rules get no pins: 'POWER', 'ADC'"
+    )
+
+
+def test_unit_whose_sheet_holds_only_power_pins_gets_no_pins(sheet_board) -> None:
+    board = sheet_board([
+        ("H1", "+5V", ADC1_SHEET),
+        ("H1", "GND", ADC1_SHEET),
+        ("J1", "SDA", CTRL_SHEET),
+    ])
+
+    with pytest.raises(gki.UnitAssignmentError, match="get no pins: 'ADC'$"):
+        gki.extract_pcb_pins(board, POWER_CTRL_ADC_RULES)
+
+
+def test_power_unit_without_power_pins_gets_no_pins(sheet_board) -> None:
+    board = sheet_board(SHEET_PADS)
+
+    with pytest.raises(gki.UnitAssignmentError, match="get no pins: 'POWER'$"):
+        gki.extract_pcb_pins(board, POWER_CTRL_ADC_RULES)
+
+
+def test_unmatched_sheet_error_wins_over_unit_without_pins(sheet_board) -> None:
+    board = sheet_board([("J1", "SDA", CTRL_SHEET), ("U7", "SIG_X", "/New Sheet/")])
+
+    with pytest.raises(gki.UnitAssignmentError) as error:
+        gki.extract_pcb_pins(board, CTRL_ADC_RULES)
+
+    assert str(error.value).startswith("no [[unit]] table in the pin rules matches")
+    assert "get no pins" not in str(error.value)
+
+
 UNIT_RULES_TOML = r"""
 power_unit = "POWER"
 
@@ -714,12 +753,14 @@ name = "CTRL"
 sheets = ['^/Control Header/']
 
 [[unit]]
-name = "USB"
-sheets = ['^/USB/']
-
-[[unit]]
 name = "ADC"
 sheets = ['^/ADC/']
+"""
+
+USB_UNIT_TOML = """
+[[unit]]
+name = "USB"
+sheets = ['^/USB/']
 """
 
 
@@ -727,6 +768,14 @@ sheets = ['^/ADC/']
 def unit_rules_file(tmp_path: Path) -> Path:
     path = tmp_path / "rules.toml"
     path.write_text(UNIT_RULES_TOML)
+    return path
+
+
+@pytest.fixture
+def empty_unit_rules_file(tmp_path: Path) -> Path:
+    """The unit rules plus a USB unit that no sheet of the test boards matches."""
+    path = tmp_path / "empty-unit-rules.toml"
+    path.write_text(UNIT_RULES_TOML + USB_UNIT_TOML)
     return path
 
 
@@ -792,6 +841,47 @@ def test_main_rejects_pins_on_unmatched_sheet_before_writing(
     assert "Error: " in out
     assert "'/New Sheet/': 1 pin, e.g. U7" in out
     assert_no_output_files(tmp_path)
+
+
+def test_main_rejects_unit_without_pins_before_writing(
+    run_main, sheet_board, empty_unit_rules_file, tmp_path, capsys
+) -> None:
+    FakeKiCad.board = sheet_board(POWER_SHEET_PADS + SHEET_PADS)
+
+    status = run_with_units(run_main, tmp_path, empty_unit_rules_file)
+
+    assert status == 1
+    assert (
+        "Error: these [[unit]] tables in the pin rules get no pins: 'USB'"
+        in capsys.readouterr().out
+    )
+    assert_no_output_files(tmp_path)
+
+
+def test_main_rejects_units_when_no_pad_is_selected(
+    run_main, sheet_board, unit_rules_file, tmp_path, capsys
+) -> None:
+    FakeKiCad.board = sheet_board([])
+
+    status = run_with_units(run_main, tmp_path, unit_rules_file)
+
+    assert status == 1
+    assert (
+        "Error: these [[unit]] tables in the pin rules get no pins: "
+        "'POWER', 'CTRL', 'ADC'" in capsys.readouterr().out
+    )
+    assert_no_output_files(tmp_path)
+
+
+def test_single_unit_ignores_unit_without_pins(
+    run_main, sheet_board, empty_unit_rules_file, tmp_path
+) -> None:
+    FakeKiCad.board = sheet_board(POWER_SHEET_PADS + SHEET_PADS)
+
+    status = run_with_units(run_main, tmp_path, empty_unit_rules_file, "--single-unit")
+
+    assert status == 0
+    assert [row[0] for row in read_csv_rows(tmp_path / "dut.csv")] == ["DUT"] * 10
 
 
 def test_main_asks_to_save_board_when_footprint_is_not_in_board_file(

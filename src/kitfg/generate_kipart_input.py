@@ -287,6 +287,15 @@ def footprint_sheet_name(
     return sheet_names[key]
 
 
+def units_without_pins_error(names: list[str]) -> UnitAssignmentError:
+    # KiPart numbers units by first appearance, so an empty unit would renumber
+    # every later one.
+    quoted = ", ".join(f"'{name}'" for name in names)
+    return UnitAssignmentError(
+        f"these [[unit]] tables in the pin rules get no pins: {quoted}"
+    )
+
+
 def assign_configured_units(
     pins: list[PinData],
     footprints: list[Any],
@@ -326,9 +335,14 @@ def assign_configured_units(
             lines.append(f"  {shown}: {count} {noun}, e.g. {reference}")
         raise UnitAssignmentError("\n".join(lines))
 
+    used = {pin.sheet_path for pin in pins}
+    empty = [name for name in units.names if name not in used]
+    if empty:
+        raise units_without_pins_error(empty)
+
     order = {name: index for index, name in enumerate(units.names)}
     mapping: dict[str, str] = {}
-    if units.power_unit in {pin.sheet_path for pin in pins}:
+    if units.power_unit is not None:
         mapping[POWER_PINS] = units.power_unit
     for sheet_name, unit in sorted(
         sheet_units.items(), key=lambda item: (order[item[1]], item[0])
@@ -353,6 +367,9 @@ def extract_pcb_pins(
 
     if not pad_footprint_pairs:
         print("No testable pads found")
+        units = configured_units(rules, single_unit)
+        if units is not None:
+            raise units_without_pins_error(list(units.names))
         return [], {}, {}
 
     print(f"Found {len(pad_footprint_pairs)} testable pads")
@@ -675,8 +692,7 @@ def main():
         if args.single_unit:
             print(f"  Units: ['{symbol_name}']")
         elif (units := configured_units(rules, args.single_unit)) is not None:
-            used = {pin.sheet_path for pin in pins}
-            print(f"  Units: {[name for name in units.names if name in used]}")
+            print(f"  Units: {list(units.names)}")
         else:
             print(f"  Units: {list(sheet_mapping.values())}")
 
