@@ -1,12 +1,22 @@
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 import shapely.geometry as sg
 
 import kitfg.generate_kipart_input as gki
 import kitfg.kitfg as kf
+from kitfg.pin_rules import (
+    BUILTIN_PIN_RULES,
+    PinRule,
+    PinRules,
+    PinRulesError,
+    PinType,
+    PowerRole,
+    load_pin_rules,
+)
 
 ROOT = "root"
 SHEET_UUID = "00000000-0000-0000-0000-0000000000aa"
@@ -77,37 +87,6 @@ def read_footprint_pads(path: Path) -> list[tuple[int, float, float]]:
 
 
 @pytest.mark.parametrize(
-    ("net_name", "pin_type", "side"),
-    [
-        ("/USB_D+", "bidirectional", "left"),
-        ("USB_D-", "bidirectional", "left"),
-        ("/Power/EN", "input", "left"),
-        ("/Power/GND", "power_in", "bottom"),
-        ("GND", "power_in", "bottom"),
-        ("+3V3", "power_in", "top"),
-        ("+3.3V", "power_in", "top"),
-        ("/Power/+5V_ISO", "power_in", "top"),
-        ("/Sensors/SDA", "bidirectional", "left"),
-        ("UART_TX", "bidirectional", "left"),
-        ("/LED_OUT", "output", "left"),
-        ("RESET", "input", "left"),
-        ("", "unspecified", "left"),
-    ],
-)
-def test_classifiers_use_net_leaf(net_name: str, pin_type: str, side: str) -> None:
-    assert (gki.classify_pin_type(net_name), gki.classify_pin_side(net_name)) == (
-        pin_type,
-        side,
-    )
-
-
-@pytest.mark.parametrize("net_name", ["FVSS", "ENABLE_GND", "/Power/EN", "/USB_D+"])
-def test_non_power_leaf_is_not_power(net_name: str) -> None:
-    assert gki.classify_pin_type(net_name) != "power_in"
-    assert gki.classify_pin_side(net_name) == "left"
-
-
-@pytest.mark.parametrize(
     ("smaller", "larger"),
     [("TP9:A", "TP10:A"), ("TP10:A", "TP96:A"), ("TP9:Z", "TP10:A"), ("C2:X", "TP1:X")],
 )
@@ -120,7 +99,7 @@ def test_pin_numbering_puts_rails_first_signals_in_order_ground_last(
 ) -> None:
     fake_board(NUMBERING_PADS)
 
-    pins, _, _ = gki.extract_pcb_pins(board=None)
+    pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
 
     assert [(p.pin_number, p.pin_name) for p in pins] == [
         (1, "TP3:+3V3"),
@@ -136,10 +115,10 @@ def test_pin_numbering_puts_rails_first_signals_in_order_ground_last(
 
 def test_clustered_csv_shows_first_pin_of_each_power_net(fake_board, tmp_path) -> None:
     fake_board(NUMBERING_PADS)
-    pins, _, _ = gki.extract_pcb_pins(board=None)
+    pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
     csv_path = tmp_path / "dut.csv"
 
-    gki.write_kipart_csv(pins, "DUT", csv_path, cluster_power=True)
+    gki.write_kipart_csv(pins, "DUT", csv_path, BUILTIN_PIN_RULES, cluster_power=True)
 
     assert [(row[1], row[2], row[5]) for row in read_csv_rows(csv_path)] == [
         ("+3V3", "1", ""),
@@ -153,14 +132,34 @@ def test_clustered_csv_shows_first_pin_of_each_power_net(fake_board, tmp_path) -
     ]
 
 
+def test_clustered_csv_groups_each_ground_net_and_shows_its_first_pin(
+    fake_board, tmp_path
+) -> None:
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("TP4", "GND"), ("TP1", "AGND"), ("TP5", "SIG"), ("TP2", "GND"), ("TP3", "AGND")],
+        BUILTIN_PIN_RULES,
+        cluster_power=True,
+    )
+
+    assert [(row[1], row[2], row[3], row[5]) for row in rows] == [
+        ("TP5:SIG", "1", "left", ""),
+        ("AGND", "2", "bottom", ""),
+        ("AGND", "3", "bottom", "Y"),
+        ("GND", "4", "bottom", ""),
+        ("GND", "5", "bottom", "Y"),
+    ]
+
+
 def test_unclustered_csv_keeps_ref_net_names_and_hides_nothing(
     fake_board, tmp_path
 ) -> None:
     fake_board(NUMBERING_PADS)
-    pins, _, _ = gki.extract_pcb_pins(board=None)
+    pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
     csv_path = tmp_path / "dut.csv"
 
-    gki.write_kipart_csv(pins, "DUT", csv_path, cluster_power=False)
+    gki.write_kipart_csv(pins, "DUT", csv_path, BUILTIN_PIN_RULES, cluster_power=False)
 
     rows = read_csv_rows(csv_path)
     assert [row[1] for row in rows] == [p.pin_name for p in pins]
@@ -174,12 +173,12 @@ def test_single_unit_csv_puts_every_pin_left_in_one_unit_in_row_order(fake_board
         ("TP3", "+5V"),
         ("TP4", "SIG_B", SHEET_UUID),
     ])
-    pins, _, _ = gki.extract_pcb_pins(board=None)
+    pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
     multi_path = tmp_path / "multi.csv"
     single_path = tmp_path / "single.csv"
 
-    gki.write_kipart_csv(pins, "DUT", multi_path)
-    gki.write_kipart_csv(pins, "DUT", single_path, single_unit=True)
+    gki.write_kipart_csv(pins, "DUT", multi_path, BUILTIN_PIN_RULES)
+    gki.write_kipart_csv(pins, "DUT", single_path, BUILTIN_PIN_RULES, single_unit=True)
 
     multi_rows = read_csv_rows(multi_path)
     single_rows = read_csv_rows(single_path)
@@ -196,11 +195,11 @@ def test_csv_pins_and_footprint_pads_come_from_one_pin_list(
     fake_board, tmp_path
 ) -> None:
     fake_board(NUMBERING_PADS)
-    pins, _, _ = gki.extract_pcb_pins(board=None)
+    pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
     csv_path = tmp_path / "dut.csv"
     footprint_path = tmp_path / "dut.kicad_mod"
 
-    gki.write_kipart_csv(pins, "DUT", csv_path, cluster_power=True)
+    gki.write_kipart_csv(pins, "DUT", csv_path, BUILTIN_PIN_RULES, cluster_power=True)
     gki.write_kicad_footprint(pins, "DUT", footprint_path, board=None)
 
     csv_numbers = [int(row[2]) for row in read_csv_rows(csv_path)]
@@ -209,6 +208,131 @@ def test_csv_pins_and_footprint_pads_come_from_one_pin_list(
     assert {number: (x, y) for number, x, y in pads} == {
         p.pin_number: p.position for p in pins
     }
+
+
+PICO_RAIL_RULES = PinRules((PinRule(r"^PICO_3V3$", PinType.POWER_IN, PowerRole.RAIL),))
+
+
+def write_csv_rows(
+    fake_board,
+    tmp_path: Path,
+    pads: list[tuple[str, ...]],
+    rules: PinRules,
+    **options: bool,
+) -> list[list[str]]:
+    fake_board(pads)
+    pins, _, _ = gki.extract_pcb_pins(None, rules)
+    csv_path = tmp_path / "dut.csv"
+    gki.write_kipart_csv(pins, "DUT", csv_path, rules, **options)
+    return read_csv_rows(csv_path)
+
+
+def test_custom_rail_rule_numbers_pins_first_and_places_them_on_top(
+    fake_board, tmp_path
+) -> None:
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("TP1", "SIG_A"), ("TP5", "PICO_3V3"), ("TP2", "SIG_B"), ("TP3", "PICO_3V3")],
+        PICO_RAIL_RULES,
+    )
+
+    assert [(row[1], row[2], row[3], row[4]) for row in rows] == [
+        ("TP3:PICO_3V3", "1", "top", "power_in"),
+        ("TP5:PICO_3V3", "2", "top", "power_in"),
+        ("TP1:SIG_A", "3", "left", "passive"),
+        ("TP2:SIG_B", "4", "left", "passive"),
+    ]
+
+
+def test_custom_rules_replace_builtins_so_unmatched_nets_are_passive_left(
+    fake_board, tmp_path
+) -> None:
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("TP4", ""), ("TP3", "GND"), ("TP2", "+5V"), ("TP1", "UART_TX")],
+        PICO_RAIL_RULES,
+        cluster_power=True,
+    )
+
+    assert [(row[1], row[2], row[3], row[4], row[5]) for row in rows] == [
+        ("TP1:UART_TX", "1", "left", "passive", ""),
+        ("TP2:+5V", "2", "left", "passive", ""),
+        ("TP3:GND", "3", "left", "passive", ""),
+        ("TP4:1", "4", "left", "passive", ""),
+    ]
+
+
+def test_custom_ground_rule_drives_clustering(fake_board, tmp_path) -> None:
+    rules = PinRules((PinRule(r"^VSS$", PinType.POWER_IN, PowerRole.GROUND),))
+
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("TP1", "VSS"), ("TP2", "GND"), ("TP3", "VSS"), ("TP4", "GND")],
+        rules,
+        cluster_power=True,
+    )
+
+    assert [(row[1], row[2], row[3], row[5]) for row in rows] == [
+        ("TP2:GND", "1", "left", ""),
+        ("TP4:GND", "2", "left", ""),
+        ("VSS", "3", "bottom", ""),
+        ("VSS", "4", "bottom", "Y"),
+    ]
+
+
+def test_kicad_unconnected_net_keeps_its_name_and_is_passive_left(
+    fake_board, tmp_path
+) -> None:
+    rules = PinRules((PinRule(r"3V3", PinType.POWER_IN, PowerRole.RAIL),))
+
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("J1", "unconnected-(J1-3V3-Pad1)"), ("J1", "3V3")],
+        rules,
+        cluster_power=True,
+    )
+
+    assert [(row[1], row[2], row[3], row[4], row[5]) for row in rows] == [
+        ("3V3", "1", "top", "power_in", ""),
+        ("J1:unconnected-(J1-3V3-Pad1)", "2", "left", "passive", ""),
+    ]
+
+
+def test_power_out_rail_is_not_clustered(fake_board, tmp_path) -> None:
+    rules = PinRules((PinRule(r"^RPI_5V$", PinType.POWER_OUT, PowerRole.RAIL),))
+
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("TP1", "SIG"), ("TP3", "RPI_5V"), ("TP2", "RPI_5V")],
+        rules,
+        cluster_power=True,
+    )
+
+    assert [(row[1], row[2], row[3], row[4], row[5]) for row in rows] == [
+        ("TP2:RPI_5V", "1", "top", "power_out", ""),
+        ("TP3:RPI_5V", "2", "top", "power_out", ""),
+        ("TP1:SIG", "3", "left", "passive", ""),
+    ]
+
+
+def test_single_unit_puts_custom_rail_left(fake_board, tmp_path) -> None:
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("TP1", "SIG_A"), ("TP2", "PICO_3V3")],
+        PICO_RAIL_RULES,
+        single_unit=True,
+    )
+
+    assert [(row[1], row[2], row[3], row[4]) for row in rows] == [
+        ("TP2:PICO_3V3", "1", "left", "power_in"),
+        ("TP1:SIG_A", "2", "left", "passive"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -236,3 +360,122 @@ def test_build_uuid_mappings_names_root_and_sheet_units() -> None:
     assert sheet_mapping[ROOT] == "Unit-root"
     assert sheet_uuid_mapping[ROOT] == "root"
     assert sheet_mapping[str([SHEET_UUID])] == "Unit-01"
+
+
+class FakeKiCad:
+    """Stand-in for kipy.KiCad that records each connection attempt."""
+
+    connections: ClassVar[list[str]] = []
+
+    def __init__(self) -> None:
+        FakeKiCad.connections.append("KiCad")
+
+    def get_board(self) -> object:
+        return object()
+
+
+@pytest.fixture
+def run_main(monkeypatch: pytest.MonkeyPatch):
+    """Run gki.main() with the given command-line arguments and a fake KiCad."""
+    FakeKiCad.connections = []
+    monkeypatch.setattr(gki, "kipy", SimpleNamespace(KiCad=FakeKiCad))
+
+    def run(*args: str) -> int:
+        monkeypatch.setattr("sys.argv", ["generate-kipart-input", *args])
+        return gki.main()
+
+    return run
+
+
+CUSTOM_RULES_TOML = r"""
+[[rule]]
+pattern = '^PICO_3V3$'
+type = "power_in"
+power = "rail"
+
+[[rule]]
+pattern = '^P\d+r\d+$'
+type = "bidirectional"
+"""
+
+MAIN_PADS = [
+    ("TP1", "/Pico/p1r00"),
+    ("TP5", "PICO_3V3"),
+    ("TP2", "SIG_A"),
+    ("TP3", "PICO_3V3"),
+    ("TP4", "GND"),
+]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, "", "[[rules]]\npattern = 'x'\ntype = 'input'\n", "[[rule]]\npattern = 'x'\ntype = 'pwr'\n"],
+    ids=["missing file", "empty file", "misspelled key", "unknown type"],
+)
+def test_main_rejects_bad_rules_file_before_contacting_kicad(
+    run_main, tmp_path, capsys, content: str | None
+) -> None:
+    rules_path = tmp_path / "rules.toml"
+    if content is not None:
+        rules_path.write_text(content)
+    with pytest.raises(PinRulesError) as loader_error:
+        load_pin_rules(rules_path)
+
+    status = run_main(str(tmp_path / "dut"), "--pin-rules", str(rules_path))
+
+    assert status == 1
+    assert capsys.readouterr().out == f"Error: {loader_error.value}\n"
+    assert FakeKiCad.connections == []
+    assert list(tmp_path.iterdir()) == ([rules_path] if content is not None else [])
+
+
+def test_main_classifies_numbers_and_clusters_by_rules_file(
+    run_main, fake_board, tmp_path
+) -> None:
+    fake_board(MAIN_PADS)
+    rules_path = tmp_path / "rules.toml"
+    rules_path.write_text(CUSTOM_RULES_TOML)
+
+    status = run_main(
+        str(tmp_path / "dut"), "--symbol-name", "DUT", "--pin-rules", str(rules_path), "--cluster-power"
+    )
+
+    assert status == 0
+    rows = read_csv_rows(tmp_path / "dut.csv")
+    assert [(row[1], row[2], row[3], row[4], row[5]) for row in rows] == [
+        ("PICO_3V3", "1", "top", "power_in", ""),
+        ("PICO_3V3", "2", "top", "power_in", "Y"),
+        ("TP1:/Pico/p1r00", "3", "left", "bidirectional", ""),
+        ("TP2:SIG_A", "4", "left", "passive", ""),
+        ("TP4:GND", "5", "left", "passive", ""),
+    ]
+    pads = read_footprint_pads(tmp_path / "dut.kicad_mod")
+    assert [number for number, _, _ in pads] == [1, 2, 3, 4, 5]
+
+
+def test_main_uses_builtin_rules_without_pin_rules(run_main, fake_board, tmp_path) -> None:
+    fake_board([*MAIN_PADS, ("TP6", "+5V"), ("TP7", "/USB_D+"), ("TP8", "UART_TX")])
+
+    status = run_main(str(tmp_path / "dut"), "--symbol-name", "DUT")
+
+    assert status == 0
+    rows = read_csv_rows(tmp_path / "dut.csv")
+    assert [(row[1], row[3], row[4]) for row in rows] == [
+        ("TP6:+5V", "top", "power_in"),
+        ("TP1:/Pico/p1r00", "left", "passive"),
+        ("TP2:SIG_A", "left", "passive"),
+        ("TP3:PICO_3V3", "left", "passive"),
+        ("TP5:PICO_3V3", "left", "passive"),
+        ("TP7:/USB_D+", "left", "passive"),
+        ("TP8:UART_TX", "left", "passive"),
+        ("TP4:GND", "bottom", "power_in"),
+    ]
+
+
+def test_help_lists_pin_rules_option(monkeypatch, capsys) -> None:
+    monkeypatch.setattr("sys.argv", ["generate-kipart-input", "--help"])
+
+    with pytest.raises(SystemExit):
+        gki.parse_args()
+
+    assert "--pin-rules FILE" in capsys.readouterr().out

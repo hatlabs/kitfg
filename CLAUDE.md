@@ -33,6 +33,11 @@ generate-kipart-input output/dut --symbol-name "MyPCB"
 #                          join same-named global nets, so never use it for DUT parts
 #   --single-unit          one unit named after the symbol, every pin on the left;
 #                          use for DUT parts, with kipart -s row
+#   --side {front,back}    only plated through-hole pads of footprints on that side
+#   --no-test-points       leave out SMD pads of bottom-side TestPoint_ footprints
+#   --min-drill MM         leave out plated through-hole pads with a smaller drill
+#   --pin-rules FILE       TOML pin classification rules replacing the built-ins;
+#                          copy example_pin_rules.toml and edit it
 kipart output/dut.csv -o output/dut.kicad_sym
 # For a DUT part generated with --single-unit, keep the CSV row order:
 kipart output/dut.csv -s row -o output/dut.kicad_sym
@@ -56,7 +61,7 @@ pip install -e .
 
 ## Architecture
 
-The codebase is organized into four main modules:
+The codebase is organized into these modules:
 
 ### `cli.py` (Entry Point)
 - Command-line interface handling
@@ -81,11 +86,17 @@ The codebase is organized into four main modules:
 ### `generate_kipart_input.py` (DUT Symbol and Footprint Generation)
 - Entry point of `generate-kipart-input`: turns the open board into a KiPart CSV and a matching `.kicad_mod` footprint for a test-jig DUT part
 - Key functions:
-  - `extract_pcb_pins()`: Collects testable pads via `kitfg.get_all_testable_pads_with_footprints()` and numbers pins in sorted order (voltage rails first, GND last, then by pin name)
+  - `extract_pcb_pins()`: Collects testable pads via `kitfg.get_all_testable_pads_with_footprints()` and numbers pins in sorted order (rails first, grounds last, then by pin name), taking the power role from the given `PinRules`
   - `build_uuid_mappings()`: Maps hierarchical sheet paths to symbol unit names (`Unit-root`, `Unit-0a:07`)
-  - `classify_pin_type()` / `classify_pin_side()`: Derive KiPart pin type and side from the net name
-  - `write_kipart_csv()`: Writes the multi-unit KiPart CSV, optionally clustering power pins
+  - `write_kipart_csv()`: Writes the multi-unit KiPart CSV with type and side from the given `PinRules`, optionally clustering `power_in` pins that have a power role
   - `write_kicad_footprint()`: Writes THT pads at the pad positions plus the board outline on F.Fab
+
+### `pin_rules.py` (Pin Classification Rules)
+- `PinRules`: ordered `PinRule`s (regex `pattern`, KiPart `type`, optional `power` role `rail`/`ground`); `classify()` matches the net's last path segment with case-insensitive `re.search`, first match wins, and falls back to `passive` with no role; empty names, `NO_NET` pads and KiCad `unconnected-(…)` nets skip the rules and get the fallback
+- `PinClassification`: derives side, numbering priority and clusterability from the type and power role
+- `BUILTIN_PIN_RULES`: the defaults, only a ground-prefix rule and the `^\+.*v` rail rule, so every other net is `passive`; signal types come from a project's rules file. `example_pin_rules.toml` must load to an equal object (tested); its signal rules are commented-out examples
+- `load_pin_rules()`: reads and validates a TOML file of `[[rule]]` tables, raising `PinRulesError` naming the file and rule number
+- `generate-kipart-input` passes one rules object (`--pin-rules` or the built-ins) to both `extract_pcb_pins()` and `write_kipart_csv()`
 
 ### `scripts/merge_symbol_simple.py` (Symbol Merge)
 - Standalone script, not part of the package
