@@ -12,67 +12,9 @@ from kipy.board import Board
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 
 import kitfg.kitfg as kf
+from kitfg.pin_rules import BUILTIN_PIN_RULES, NO_NET, PinRules, PinRulesError, load_pin_rules
 
 SIDE_LAYERS = {"front": BL.BL_F_Cu, "back": BL.BL_B_Cu}
-
-# Pin classification patterns
-GROUND_PATTERNS = [
-    "gnd",
-    "ground",
-    "vss",
-    "agnd",
-    "dgnd",
-    "pgnd",
-    "sgnd",
-    "earth",
-    "chassis",
-    "shield",
-]
-
-INPUT_PATTERNS = [
-    "rx",
-    "input",
-    "in",
-    "clk",
-    "clock",
-    "reset",
-    "en",
-    "enable",
-    "cs",
-    "ce",
-    "sel",
-    "detect",
-    "sense",
-    "id.",
-    "boot",
-]
-
-OUTPUT_PATTERNS = ["tx", "out", "output", "dout", "led", "pwm", "fb", "feedback"]
-
-BIDIRECTIONAL_PATTERNS = [
-    "sda",
-    "scl",
-    "i2c",
-    "spi",
-    "data",
-    "d+",
-    "d-",
-    "dp",
-    "dn",
-    "gpio",
-    "io",
-    "usb",
-    "can",
-    "uart",
-    "serial",
-    "miso",
-    "mosi",
-    "sck",
-    "ss",
-    "int",
-    "interrupt",
-]
-
 
 # Pin data structure
 @dataclass
@@ -152,6 +94,13 @@ def parse_args() -> argparse.Namespace:
         metavar="MM",
         help="Leave out plated through-hole pads with a drill smaller than this, "
         "in mm; oval drills are compared by their smaller dimension (default: 0)",
+    )
+    parser.add_argument(
+        "--pin-rules",
+        type=pathlib.Path,
+        metavar="FILE",
+        help="TOML file of pin classification rules that replaces the built-in "
+        "rules; start from a copy of example_pin_rules.toml",
     )
     return parser.parse_args()
 
@@ -288,7 +237,7 @@ def create_pin_name(
     if not footprint_ref:
         footprint_ref = f"Unknown_{pin_number}"
 
-    if not net_name or net_name == "No Net":
+    if not net_name or net_name == NO_NET:
         net_name = pad_name or f"Pin_{pin_number}"
 
     # Replace spaces with underscores to make pin names KiPart-compatible
@@ -298,6 +247,7 @@ def create_pin_name(
 
 def extract_pcb_pins(
     board: Board,
+    rules: PinRules,
     selection: kf.PadSelection = kf.PadSelection(),
 ) -> Tuple[List[PinData], Dict[str, str], Dict[str, str]]:
     """Extract pin data from the PCB using the common kitfg functions."""
@@ -346,12 +296,11 @@ def extract_pcb_pins(
     # Use natural sort so TP9 < TP10 < TP96 (numeric ordering for reference numbers)
     # Also sort by power priority: voltage rails first, regular pins middle, GND last
     # Within each power group, sort by net name to keep same nets together
-    # For regular pins (priority 1), use empty string so they sort by pin_name only
+    # Signal pins use an empty group so they sort by pin_name only
     def sort_key(p):
-        priority = get_power_sort_priority(p["net_name"])
-        # Group by net name only for power pins (priority 0 or 2)
-        net_group = p["net_name"] if priority != 1 else ""
-        return (priority, net_group, natural_sort_key(p["pin_name"]))
+        classification = rules.classify(p["net_name"])
+        net_group = p["net_name"] if classification.power else ""
+        return (classification.sort_priority, net_group, natural_sort_key(p["pin_name"]))
 
     raw_pins.sort(key=sort_key)
 
@@ -374,114 +323,11 @@ def extract_pcb_pins(
     return pins, sheet_mapping, sheet_uuid_mapping
 
 
-def classify_pin_type(net_name: str) -> str:
-    """Determine pin type from the leaf of the net name."""
-    if not net_name:
-        return "unspecified"
-
-    if is_ground_net(net_name) or is_voltage_rail(net_name):
-        return "power_in"  # Ground is considered power input in KiCad
-
-    leaf = get_net_leaf_name(net_name).lower()
-
-    if any(pattern in leaf for pattern in BIDIRECTIONAL_PATTERNS):
-        return "bidirectional"
-
-    if any(pattern in leaf for pattern in OUTPUT_PATTERNS):
-        return "output"
-
-    if any(pattern in leaf for pattern in INPUT_PATTERNS):
-        return "input"
-
-    return "unspecified"
-
-
-def classify_pin_side(net_name: str) -> str:
-    """Determine pin side: voltage rails on top, ground at the bottom."""
-    if not net_name:
-        return "left"
-
-    if is_voltage_rail(net_name):
-        return "top"
-
-    if is_ground_net(net_name):
-        return "bottom"
-
-    return "left"
-
-
-def get_net_leaf_name(net_name: str) -> str:
-    """Extract the leaf name from a hierarchical net path.
-
-    For '/Power/Buck/GND' returns 'GND'.
-    For 'GND' returns 'GND'.
-    """
-    if "/" in net_name:
-        return net_name.rsplit("/", 1)[-1]
-    return net_name
-
-
-def is_ground_net(net_name: str) -> bool:
-    """Check if net is a ground net.
-
-    Matches leaf names starting with: GND, VSS, AGND, etc.
-    Does NOT match: FVSS, ENABLE_GND (pattern not at start of leaf name).
-    """
-    leaf = get_net_leaf_name(net_name).lower()
-
-    # Match if leaf starts with any ground pattern
-    return any(leaf.startswith(pattern) for pattern in GROUND_PATTERNS)
-
-
-def is_voltage_rail(net_name: str) -> bool:
-    """Check if net is a voltage rail.
-
-    Matches: +3V3, +5V, +12V, +1V8, etc.
-    """
-    leaf = get_net_leaf_name(net_name)
-    return leaf.startswith("+") and "v" in leaf.lower()
-
-
-def is_clusterable_power_net(net_name: str) -> bool:
-    """Check if a net is a power/ground net that should be clustered.
-
-    Matches:
-    - GND, AGND, DGND, etc. (ground patterns) - strict matching
-    - +3V3, +5V, +12V, +1V8, etc. (voltage rails starting with +)
-    """
-    if not net_name:
-        return False
-
-    return is_ground_net(net_name) or is_voltage_rail(net_name)
-
-
-def get_power_sort_priority(net_name: str) -> int:
-    """Get sort priority for power nets.
-
-    Returns:
-    - 0: Voltage rails (+nV patterns) - sorted first
-    - 1: Regular pins - sorted in middle
-    - 2: Ground nets - sorted last
-    """
-    if not net_name:
-        return 1
-
-    # Voltage rails go first
-    if is_voltage_rail(net_name):
-        return 0
-
-    # GND nets go last
-    if is_ground_net(net_name):
-        return 2
-
-    # Everything else in the middle
-    return 1
-
-
 def write_kipart_csv(
     pins: List[PinData],
     symbol_name: str,
     output_path: pathlib.Path,
+    rules: PinRules,
     cluster_power: bool = False,
     single_unit: bool = False,
 ):
@@ -501,14 +347,14 @@ def write_kipart_csv(
     seen_power_nets: Dict[str, bool] = {}
 
     for pin in pins:
-        pin_type = classify_pin_type(pin.net_name)
-        pin_side = "left" if single_unit else classify_pin_side(pin.net_name)
+        classification = rules.classify(pin.net_name)
+        pin_side = "left" if single_unit else classification.side
 
         # Determine display name and hidden status
         display_name = pin.pin_name
         hidden = ""
 
-        if cluster_power and is_clusterable_power_net(pin.net_name):
+        if cluster_power and classification.clusterable:
             # Use just the net name (without REF: prefix)
             display_name = pin.net_name
 
@@ -527,7 +373,7 @@ def write_kipart_csv(
             display_name,
             str(pin.pin_number),
             pin_side,
-            pin_type,
+            str(classification.type),
             hidden,
         ]
         rows.append(row)
@@ -649,6 +495,12 @@ def print_pins(pins: List[PinData]):
 def main():
     args = parse_args()
 
+    try:
+        rules = load_pin_rules(args.pin_rules) if args.pin_rules else BUILTIN_PIN_RULES
+    except PinRulesError as e:
+        print(f"Error: {e}")
+        return 1
+
     # Get the currently open KiCad board
     try:
         board = kipy.KiCad().get_board()
@@ -680,7 +532,9 @@ def main():
         test_points=not args.no_test_points,
         min_drill_mm=args.min_drill,
     )
-    pins, sheet_mapping, sheet_uuid_mapping = extract_pcb_pins(board, selection)
+    pins, sheet_mapping, sheet_uuid_mapping = extract_pcb_pins(
+        board, rules, selection
+    )
 
     if args.print_pins:
         print_pins(pins)
@@ -707,7 +561,12 @@ def main():
 
         # Write both files
         write_kipart_csv(
-            pins, symbol_name, csv_path, args.cluster_power, args.single_unit
+            pins,
+            symbol_name,
+            csv_path,
+            rules,
+            args.cluster_power,
+            args.single_unit,
         )
         write_kicad_footprint(
             pins, symbol_name, footprint_path, board, args.pad_drill, args.pad_size
