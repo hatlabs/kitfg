@@ -415,17 +415,20 @@ def test_main_classifies_numbers_and_clusters_by_rules_file(
 
 
 def test_main_uses_builtin_rules_without_pin_rules(run_main, fake_board, tmp_path) -> None:
-    fake_board(MAIN_PADS)
+    fake_board([*MAIN_PADS, ("TP6", "+5V"), ("TP7", "/USB_D+"), ("TP8", "UART_TX")])
 
     status = run_main(str(tmp_path / "dut"), "--symbol-name", "DUT")
 
     assert status == 0
     rows = read_csv_rows(tmp_path / "dut.csv")
     assert [(row[1], row[3], row[4]) for row in rows] == [
+        ("TP6:+5V", "top", "power_in"),
         ("TP1:/Pico/p1r00", "left", "passive"),
         ("TP2:SIG_A", "left", "passive"),
         ("TP3:PICO_3V3", "left", "passive"),
         ("TP5:PICO_3V3", "left", "passive"),
+        ("TP7:/USB_D+", "left", "passive"),
+        ("TP8:UART_TX", "left", "passive"),
         ("TP4:GND", "bottom", "power_in"),
     ]
 

@@ -114,16 +114,6 @@ BUILTIN_PIN_RULES = PinRules(
             PowerRole.GROUND,
         ),
         PinRule(r"^\+.*v", PinType.POWER_IN, PowerRole.RAIL),
-        PinRule(
-            r"sda|scl|i2c|spi|data|d\+|d-|dp|dn|gpio|io|usb|can|uart|serial"
-            r"|miso|mosi|sck|ss|int|interrupt",
-            PinType.BIDIRECTIONAL,
-        ),
-        PinRule(r"tx|out|output|dout|led|pwm|fb|feedback", PinType.OUTPUT),
-        PinRule(
-            r"rx|input|in|clk|clock|reset|en|enable|cs|ce|sel|detect|sense|id\.|boot",
-            PinType.INPUT,
-        ),
     )
 )
 

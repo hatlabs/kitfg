@@ -1,10 +1,16 @@
 # Pin classification rules for generate-kipart-input --pin-rules.
 #
-# These rules reproduce the built-in defaults; copy this file and edit it for
-# your board. Rules are tried in order and the first match wins. Each pattern
-# is a Python regular expression, matched case-insensitively with re.search
-# against the last '/'-separated segment of the net name. A net that matches
-# no rule becomes a passive pin.
+# The two active rules are the built-in defaults: nets starting with a ground
+# name become ground pins, and nets starting with '+' and containing 'V'
+# become rail pins. Every other net becomes a passive pin. Copy this file,
+# keep the power rules you want and add rules for your board's signals; the
+# commented-out rules at the end are examples to start from.
+#
+# Rules are tried in order and the first match wins, so put specific rules
+# above broad ones. Each pattern is a Python regular expression, matched
+# case-insensitively with re.search against the last '/'-separated segment of
+# the net name. Anchor patterns with ^ and $: an unanchored 'en' also matches
+# GREEN_LED and OPEN_DRAIN. A net that matches no rule becomes a passive pin.
 #
 # type: input, output, bidirectional, tri_state, passive, free, unspecified,
 #       power_in, power_out, open_collector, open_emitter, no_connect
@@ -21,14 +27,24 @@ pattern = '^\+.*v'
 type = "power_in"
 power = "rail"
 
-[[rule]]
-pattern = 'sda|scl|i2c|spi|data|d\+|d-|dp|dn|gpio|io|usb|can|uart|serial|miso|mosi|sck|ss|int|interrupt'
-type = "bidirectional"
-
-[[rule]]
-pattern = 'tx|out|output|dout|led|pwm|fb|feedback'
-type = "output"
-
-[[rule]]
-pattern = 'rx|input|in|clk|clock|reset|en|enable|cs|ce|sel|detect|sense|id\.|boot'
-type = "input"
+# Signal rule examples; uncomment and adapt them.
+#
+# I2C bus lines:
+# [[rule]]
+# pattern = '^(?:sda|scl)$'
+# type = "bidirectional"
+#
+# UART transmit lines such as TX and UART_TX, but not TX_EN:
+# [[rule]]
+# pattern = '^tx$|_tx$'
+# type = "output"
+#
+# Enable inputs such as LED_EN:
+# [[rule]]
+# pattern = '_en$'
+# type = "input"
+#
+# A family of nets with one naming scheme, such as P1r00 to P9r15:
+# [[rule]]
+# pattern = '^P\d+r\d+$'
+# type = "bidirectional"
