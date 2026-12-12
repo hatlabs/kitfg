@@ -12,7 +12,7 @@ from kipy.board import Board
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 
 import kitfg.kitfg as kf
-from kitfg.pin_rules import BUILTIN_PIN_RULES, PinRules, PinRulesError, load_pin_rules
+from kitfg.pin_rules import BUILTIN_PIN_RULES, NO_NET, PinRules, PinRulesError, load_pin_rules
 
 SIDE_LAYERS = {"front": BL.BL_F_Cu, "back": BL.BL_B_Cu}
 
@@ -237,7 +237,7 @@ def create_pin_name(
     if not footprint_ref:
         footprint_ref = f"Unknown_{pin_number}"
 
-    if not net_name or net_name == "No Net":
+    if not net_name or net_name == NO_NET:
         net_name = pad_name or f"Pin_{pin_number}"
 
     # Replace spaces with underscores to make pin names KiPart-compatible

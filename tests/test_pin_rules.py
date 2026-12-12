@@ -4,6 +4,7 @@ import pytest
 
 from kitfg.pin_rules import (
     BUILTIN_PIN_RULES,
+    NO_NET,
     PinClassification,
     PinRule,
     PinRules,
@@ -98,6 +99,11 @@ def test_empty_leaf_skips_rules() -> None:
     rules = PinRules((PinRule(r"^$", PinType.INPUT),))
     assert rules.classify("") == PinClassification(PinType.PASSIVE, None)
     assert rules.classify("/Power/") == PinClassification(PinType.PASSIVE, None)
+
+
+def test_unconnected_pad_skips_rules() -> None:
+    rules = PinRules((PinRule(r"net", PinType.INPUT),))
+    assert rules.classify(NO_NET) == PinClassification(PinType.PASSIVE, None)
 
 
 def write_rules(tmp_path: Path, text: str) -> Path:

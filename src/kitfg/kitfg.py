@@ -13,6 +13,7 @@ from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import PadType
 
 import kitfg.config as kfc
+from kitfg.pin_rules import NO_NET
 
 # Pin data structure for symbol generation
 PinInfo = namedtuple(
@@ -121,14 +122,14 @@ def extract_pad_info(
     pad_name = pad.number if hasattr(pad, "number") and pad.number else ""
 
     # Get net name with safe checking
-    net_name = "No Net"  # default
+    net_name = NO_NET
     if hasattr(pad, "net") and pad.net:
         if hasattr(pad.net, "name") and pad.net.name:
             net_name = pad.net.name
 
     # Clean up net name for better readability - remove path prefixes
     clean_net_name = net_name
-    if net_name != "No Net" and "/" in net_name:
+    if net_name != NO_NET and "/" in net_name:
         clean_net_name = net_name.split("/")[-1]  # Take last part after final slash
 
     # Determine pad type

@@ -62,6 +62,9 @@ class PinClassification:
 
 FALLBACK = PinClassification(PinType.PASSIVE)
 
+NO_NET = "No Net"
+"""Net name kitfg gives a pad that has no net."""
+
 
 @dataclass(frozen=True)
 class PinRule:
@@ -84,7 +87,7 @@ class PinRules:
 
     def classify(self, net_name: str) -> PinClassification:
         leaf = get_net_leaf_name(net_name)
-        if not leaf:
+        if not leaf or net_name == NO_NET:
             return FALLBACK
         for rule in self.rules:
             if rule.regex.search(leaf):
