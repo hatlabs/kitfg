@@ -1,0 +1,203 @@
+"""Pin classification rules: map a net name to a KiPart pin type and power role."""
+
+import enum
+import pathlib
+import re
+import tomllib
+from dataclasses import dataclass, field
+from typing import TypeVar, cast
+
+
+class PinType(enum.StrEnum):
+    """KiPart 2.8.0's canonical pin types; its aliases are deliberately not accepted."""
+
+    INPUT = "input"
+    OUTPUT = "output"
+    BIDIRECTIONAL = "bidirectional"
+    TRI_STATE = "tri_state"
+    PASSIVE = "passive"
+    FREE = "free"
+    UNSPECIFIED = "unspecified"
+    POWER_IN = "power_in"
+    POWER_OUT = "power_out"
+    OPEN_COLLECTOR = "open_collector"
+    OPEN_EMITTER = "open_emitter"
+    NO_CONNECT = "no_connect"
+
+
+class PowerRole(enum.StrEnum):
+    RAIL = "rail"
+    GROUND = "ground"
+
+
+SIGNAL_SIDE = "left"
+POWER_SIDES = {PowerRole.RAIL: "top", PowerRole.GROUND: "bottom"}
+
+# Pin numbering order: rails first, then signals, grounds last.
+SORT_PRIORITIES: dict[PowerRole | None, int] = {
+    PowerRole.RAIL: 0,
+    None: 1,
+    PowerRole.GROUND: 2,
+}
+
+
+@dataclass(frozen=True)
+class PinClassification:
+    type: PinType
+    power: PowerRole | None = None
+
+    @property
+    def side(self) -> str:
+        return SIGNAL_SIDE if self.power is None else POWER_SIDES[self.power]
+
+    @property
+    def sort_priority(self) -> int:
+        return SORT_PRIORITIES[self.power]
+
+    @property
+    def clusterable(self) -> bool:
+        # KiCad joins hidden pins to a same-named global net only for power_in.
+        return self.power is not None and self.type is PinType.POWER_IN
+
+
+FALLBACK = PinClassification(PinType.PASSIVE)
+
+
+@dataclass(frozen=True)
+class PinRule:
+    """Classify nets whose leaf name matches `pattern` (re.search, case-insensitive)."""
+
+    pattern: str
+    type: PinType
+    power: PowerRole | None = None
+    regex: re.Pattern[str] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "regex", re.compile(self.pattern, re.IGNORECASE))
+
+
+@dataclass(frozen=True)
+class PinRules:
+    """Ordered rules; the first rule matching a net's leaf name classifies it."""
+
+    rules: tuple[PinRule, ...]
+
+    def classify(self, net_name: str) -> PinClassification:
+        leaf = get_net_leaf_name(net_name)
+        if not leaf:
+            return FALLBACK
+        for rule in self.rules:
+            if rule.regex.search(leaf):
+                return PinClassification(rule.type, rule.power)
+        return FALLBACK
+
+
+def get_net_leaf_name(net_name: str) -> str:
+    """Extract the leaf name from a hierarchical net path.
+
+    For '/Power/Buck/GND' returns 'GND'.
+    For 'GND' returns 'GND'.
+    """
+    if "/" in net_name:
+        return net_name.rsplit("/", 1)[-1]
+    return net_name
+
+
+BUILTIN_PIN_RULES = PinRules(
+    (
+        PinRule(
+            r"^(?:gnd|ground|vss|agnd|dgnd|pgnd|sgnd|earth|chassis|shield)",
+            PinType.POWER_IN,
+            PowerRole.GROUND,
+        ),
+        PinRule(r"^\+.*v", PinType.POWER_IN, PowerRole.RAIL),
+        PinRule(
+            r"sda|scl|i2c|spi|data|d\+|d-|dp|dn|gpio|io|usb|can|uart|serial"
+            r"|miso|mosi|sck|ss|int|interrupt",
+            PinType.BIDIRECTIONAL,
+        ),
+        PinRule(r"tx|out|output|dout|led|pwm|fb|feedback", PinType.OUTPUT),
+        PinRule(
+            r"rx|input|in|clk|clock|reset|en|enable|cs|ce|sel|detect|sense|id\.|boot",
+            PinType.INPUT,
+        ),
+    )
+)
+
+
+class PinRulesError(Exception):
+    """A pin rules file cannot be read or is invalid."""
+
+
+RULE_KEY = "rule"
+REQUIRED_RULE_KEYS = ("pattern", "type")
+RULE_KEYS = (*REQUIRED_RULE_KEYS, "power")
+
+
+def load_pin_rules(path: pathlib.Path) -> PinRules:
+    """Read and validate a TOML file of [[rule]] tables."""
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        raise PinRulesError(f"{path}: cannot read file: {e.strerror}") from e
+    try:
+        document = tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise PinRulesError(f"{path}: invalid TOML: {e}") from e
+
+    for key in document:
+        if key != RULE_KEY:
+            raise PinRulesError(
+                f"{path}: unknown top-level key '{key}'; expected only '{RULE_KEY}'"
+            )
+    tables: object = document.get(RULE_KEY, [])
+    if not isinstance(tables, list):
+        raise PinRulesError(
+            f"{path}: '{RULE_KEY}' must be an array of tables, written [[{RULE_KEY}]]"
+        )
+    if not tables:
+        raise PinRulesError(f"{path}: no rules; add at least one [[{RULE_KEY}]] table")
+
+    rules: list[PinRule] = []
+    for number, table in enumerate(cast(list[object], tables), 1):
+        try:
+            rules.append(parse_rule(table))
+        except ValueError as e:
+            raise PinRulesError(f"{path}: rule {number}: {e}") from e
+    return PinRules(tuple(rules))
+
+
+def parse_rule(item: object) -> PinRule:
+    if not isinstance(item, dict):
+        raise ValueError("must be a table")
+    table = cast(dict[str, object], item)  # TOML table keys are always strings
+    for key in table:
+        if key not in RULE_KEYS:
+            raise ValueError(f"unknown key '{key}'; expected {', '.join(RULE_KEYS)}")
+    for key in REQUIRED_RULE_KEYS:
+        if key not in table:
+            raise ValueError(f"missing '{key}'")
+    values: dict[str, str] = {}
+    for key, value in table.items():
+        if not isinstance(value, str):
+            raise ValueError(f"'{key}' must be a string, not {type(value).__name__}")
+        values[key] = value
+
+    pattern = values["pattern"]
+    pin_type = parse_enum(PinType, values["type"], "type")
+    power = parse_enum(PowerRole, values["power"], "power") if "power" in values else None
+    try:
+        return PinRule(pattern, pin_type, power)
+    except re.error as e:
+        raise ValueError(f"invalid pattern '{pattern}': {e}") from e
+
+
+E = TypeVar("E", bound=enum.StrEnum)
+
+
+def parse_enum(enum_type: type[E], value: str, key: str) -> E:
+    try:
+        return enum_type(value)
+    except ValueError:
+        choices = ", ".join(member.value for member in enum_type)
+        raise ValueError(f"unknown {key} '{value}'; expected one of {choices}") from None

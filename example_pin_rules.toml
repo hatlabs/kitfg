@@ -1,0 +1,34 @@
+# Pin classification rules for generate-kipart-input --pin-rules.
+#
+# These rules reproduce the built-in defaults; copy this file and edit it for
+# your board. Rules are tried in order and the first match wins. Each pattern
+# is a Python regular expression, matched case-insensitively with re.search
+# against the last '/'-separated segment of the net name. A net that matches
+# no rule becomes a passive pin.
+#
+# type: input, output, bidirectional, tri_state, passive, free, unspecified,
+#       power_in, power_out, open_collector, open_emitter, no_connect
+# power (optional): "rail" (top side, numbered first) or
+#       "ground" (bottom side, numbered last)
+
+[[rule]]
+pattern = '^(?:gnd|ground|vss|agnd|dgnd|pgnd|sgnd|earth|chassis|shield)'
+type = "power_in"
+power = "ground"
+
+[[rule]]
+pattern = '^\+.*v'
+type = "power_in"
+power = "rail"
+
+[[rule]]
+pattern = 'sda|scl|i2c|spi|data|d\+|d-|dp|dn|gpio|io|usb|can|uart|serial|miso|mosi|sck|ss|int|interrupt'
+type = "bidirectional"
+
+[[rule]]
+pattern = 'tx|out|output|dout|led|pwm|fb|feedback'
+type = "output"
+
+[[rule]]
+pattern = 'rx|input|in|clk|clock|reset|en|enable|cs|ce|sel|detect|sense|id\.|boot'
+type = "input"
