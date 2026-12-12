@@ -64,11 +64,6 @@ class PinClassification:
         return SORT_PRIORITIES[self.power]
 
     @property
-    def drives_net(self) -> bool:
-        # KiCad ERC reports an error for two output or power_out pins on one net.
-        return self.type in (PinType.OUTPUT, PinType.POWER_OUT)
-
-    @property
     def clusterable(self) -> bool:
         # KiCad joins hidden pins to a same-named global net only for power_in.
         return self.power is not None and self.type is PinType.POWER_IN
