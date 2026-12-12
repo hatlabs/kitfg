@@ -1,13 +1,22 @@
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 import shapely.geometry as sg
 
 import kitfg.generate_kipart_input as gki
 import kitfg.kitfg as kf
-from kitfg.pin_rules import BUILTIN_PIN_RULES, PinRule, PinRules, PinType, PowerRole
+from kitfg.pin_rules import (
+    BUILTIN_PIN_RULES,
+    PinRule,
+    PinRules,
+    PinRulesError,
+    PinType,
+    PowerRole,
+    load_pin_rules,
+)
 
 ROOT = "root"
 SHEET_UUID = "00000000-0000-0000-0000-0000000000aa"
@@ -312,3 +321,119 @@ def test_build_uuid_mappings_names_root_and_sheet_units() -> None:
     assert sheet_mapping[ROOT] == "Unit-root"
     assert sheet_uuid_mapping[ROOT] == "root"
     assert sheet_mapping[str([SHEET_UUID])] == "Unit-01"
+
+
+class FakeKiCad:
+    """Stand-in for kipy.KiCad that records each connection attempt."""
+
+    connections: ClassVar[list[str]] = []
+
+    def __init__(self) -> None:
+        FakeKiCad.connections.append("KiCad")
+
+    def get_board(self) -> object:
+        return object()
+
+
+@pytest.fixture
+def run_main(monkeypatch: pytest.MonkeyPatch):
+    """Run gki.main() with the given command-line arguments and a fake KiCad."""
+    FakeKiCad.connections = []
+    monkeypatch.setattr(gki, "kipy", SimpleNamespace(KiCad=FakeKiCad))
+
+    def run(*args: str) -> int:
+        monkeypatch.setattr("sys.argv", ["generate-kipart-input", *args])
+        return gki.main()
+
+    return run
+
+
+CUSTOM_RULES_TOML = r"""
+[[rule]]
+pattern = '^PICO_3V3$'
+type = "power_in"
+power = "rail"
+
+[[rule]]
+pattern = '^P\d+r\d+$'
+type = "bidirectional"
+"""
+
+MAIN_PADS = [
+    ("TP1", "/Pico/p1r00"),
+    ("TP5", "PICO_3V3"),
+    ("TP2", "SIG_A"),
+    ("TP3", "PICO_3V3"),
+    ("TP4", "GND"),
+]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, "", "[[rules]]\npattern = 'x'\ntype = 'input'\n", "[[rule]]\npattern = 'x'\ntype = 'pwr'\n"],
+    ids=["missing file", "empty file", "misspelled key", "unknown type"],
+)
+def test_main_rejects_bad_rules_file_before_contacting_kicad(
+    run_main, tmp_path, capsys, content: str | None
+) -> None:
+    rules_path = tmp_path / "rules.toml"
+    if content is not None:
+        rules_path.write_text(content)
+    with pytest.raises(PinRulesError) as loader_error:
+        load_pin_rules(rules_path)
+
+    status = run_main(str(tmp_path / "dut"), "--pin-rules", str(rules_path))
+
+    assert status == 1
+    assert capsys.readouterr().out == f"Error: {loader_error.value}\n"
+    assert FakeKiCad.connections == []
+    assert list(tmp_path.iterdir()) == ([rules_path] if content is not None else [])
+
+
+def test_main_classifies_numbers_and_clusters_by_rules_file(
+    run_main, fake_board, tmp_path
+) -> None:
+    fake_board(MAIN_PADS)
+    rules_path = tmp_path / "rules.toml"
+    rules_path.write_text(CUSTOM_RULES_TOML)
+
+    status = run_main(
+        str(tmp_path / "dut"), "--symbol-name", "DUT", "--pin-rules", str(rules_path), "--cluster-power"
+    )
+
+    assert status == 0
+    rows = read_csv_rows(tmp_path / "dut.csv")
+    assert [(row[1], row[2], row[3], row[4], row[5]) for row in rows] == [
+        ("PICO_3V3", "1", "top", "power_in", ""),
+        ("PICO_3V3", "2", "top", "power_in", "Y"),
+        ("TP1:/Pico/p1r00", "3", "left", "bidirectional", ""),
+        ("TP2:SIG_A", "4", "left", "passive", ""),
+        ("TP4:GND", "5", "left", "passive", ""),
+    ]
+    pads = read_footprint_pads(tmp_path / "dut.kicad_mod")
+    assert [number for number, _, _ in pads] == [1, 2, 3, 4, 5]
+
+
+def test_main_uses_builtin_rules_without_pin_rules(run_main, fake_board, tmp_path) -> None:
+    fake_board(MAIN_PADS)
+
+    status = run_main(str(tmp_path / "dut"), "--symbol-name", "DUT")
+
+    assert status == 0
+    rows = read_csv_rows(tmp_path / "dut.csv")
+    assert [(row[1], row[3], row[4]) for row in rows] == [
+        ("TP1:/Pico/p1r00", "left", "passive"),
+        ("TP2:SIG_A", "left", "passive"),
+        ("TP3:PICO_3V3", "left", "passive"),
+        ("TP5:PICO_3V3", "left", "passive"),
+        ("TP4:GND", "bottom", "power_in"),
+    ]
+
+
+def test_help_lists_pin_rules_option(monkeypatch, capsys) -> None:
+    monkeypatch.setattr("sys.argv", ["generate-kipart-input", "--help"])
+
+    with pytest.raises(SystemExit):
+        gki.parse_args()
+
+    assert "--pin-rules FILE" in capsys.readouterr().out

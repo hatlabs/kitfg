@@ -12,7 +12,7 @@ from kipy.board import Board
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 
 import kitfg.kitfg as kf
-from kitfg.pin_rules import BUILTIN_PIN_RULES, PinRules
+from kitfg.pin_rules import BUILTIN_PIN_RULES, PinRules, PinRulesError, load_pin_rules
 
 SIDE_LAYERS = {"front": BL.BL_F_Cu, "back": BL.BL_B_Cu}
 
@@ -94,6 +94,13 @@ def parse_args() -> argparse.Namespace:
         metavar="MM",
         help="Leave out plated through-hole pads with a drill smaller than this, "
         "in mm; oval drills are compared by their smaller dimension (default: 0)",
+    )
+    parser.add_argument(
+        "--pin-rules",
+        type=pathlib.Path,
+        metavar="FILE",
+        help="TOML file of pin classification rules that replaces the built-in "
+        "rules; start from a copy of example_pin_rules.toml",
     )
     return parser.parse_args()
 
@@ -488,6 +495,12 @@ def print_pins(pins: List[PinData]):
 def main():
     args = parse_args()
 
+    try:
+        rules = load_pin_rules(args.pin_rules) if args.pin_rules else BUILTIN_PIN_RULES
+    except PinRulesError as e:
+        print(f"Error: {e}")
+        return 1
+
     # Get the currently open KiCad board
     try:
         board = kipy.KiCad().get_board()
@@ -520,7 +533,7 @@ def main():
         min_drill_mm=args.min_drill,
     )
     pins, sheet_mapping, sheet_uuid_mapping = extract_pcb_pins(
-        board, BUILTIN_PIN_RULES, selection
+        board, rules, selection
     )
 
     if args.print_pins:
@@ -551,7 +564,7 @@ def main():
             pins,
             symbol_name,
             csv_path,
-            BUILTIN_PIN_RULES,
+            rules,
             args.cluster_power,
             args.single_unit,
         )
