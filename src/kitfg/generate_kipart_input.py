@@ -12,6 +12,7 @@ from kipy.board import Board
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 
 import kitfg.kitfg as kf
+from kitfg.pin_rules import get_net_leaf_name
 
 SIDE_LAYERS = {"front": BL.BL_F_Cu, "back": BL.BL_B_Cu}
 
@@ -408,17 +409,6 @@ def classify_pin_side(net_name: str) -> str:
         return "bottom"
 
     return "left"
-
-
-def get_net_leaf_name(net_name: str) -> str:
-    """Extract the leaf name from a hierarchical net path.
-
-    For '/Power/Buck/GND' returns 'GND'.
-    For 'GND' returns 'GND'.
-    """
-    if "/" in net_name:
-        return net_name.rsplit("/", 1)[-1]
-    return net_name
 
 
 def is_ground_net(net_name: str) -> bool:
