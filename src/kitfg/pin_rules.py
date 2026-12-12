@@ -1,4 +1,7 @@
-"""Pin classification rules: map a net name to a KiPart pin type and power role."""
+"""Per-board generator config: pin classification rules, silkscreen exclusion, frame.
+
+The pin rules map a net name to a KiPart pin type and power role.
+"""
 
 import enum
 import pathlib
@@ -117,17 +120,64 @@ class UnitMap:
         return None
 
 
+Point = tuple[float, float]
+"""x, y in mm."""
+
+
+class BoardSide(enum.StrEnum):
+    FRONT = "front"
+    BACK = "back"
+
+
+@dataclass(frozen=True)
+class ExclusionArea:
+    """A rectangle, centred on `position` (mm from the grid origin, board axes)."""
+
+    position: Point
+    size: Point
+
+
+@dataclass(frozen=True)
+class FrameHole:
+    """An unplated hole at `position` in footprint coordinates."""
+
+    diameter: float
+    position: Point
+
+
+@dataclass(frozen=True)
+class Fiducial:
+    """A copper dot with a mask opening on one side, at `position`."""
+
+    copper_diameter: float
+    mask_diameter: float
+    side: BoardSide
+    position: Point
+
+
+@dataclass(frozen=True)
+class Frame:
+    """A rounded-rectangle board outline centred on the footprint origin, with holes."""
+
+    size: Point
+    corner_radius: float
+    holes: tuple[FrameHole, ...]
+    fiducials: tuple[Fiducial, ...]
+
+
 @dataclass(frozen=True)
 class PinRules:
     """Ordered rules; the first rule matching a net's leaf name classifies it.
 
     pin_side, when set, puts every pin on that side instead of the side its
-    classification gives.
+    classification gives. silkscreen_exclusions and frame shape the footprint.
     """
 
     rules: tuple[PinRule, ...]
     units: UnitMap | None = None
     pin_side: PinSide | None = None
+    silkscreen_exclusions: tuple[ExclusionArea, ...] = ()
+    frame: Frame | None = None
 
     def classify(self, net_name: str) -> PinClassification:
         leaf = get_net_leaf_name(net_name)
@@ -179,12 +229,32 @@ RULE_KEYS = (*REQUIRED_RULE_KEYS, "power")
 UNIT_KEY = "unit"
 POWER_UNIT_KEY = "power_unit"
 PIN_SIDE_KEY = "pin_side"
-TOP_LEVEL_KEYS = (RULE_KEY, UNIT_KEY, POWER_UNIT_KEY, PIN_SIDE_KEY)
+SILKSCREEN_KEY = "silkscreen"
+FRAME_KEY = "frame"
+TOP_LEVEL_KEYS = (
+    RULE_KEY,
+    UNIT_KEY,
+    POWER_UNIT_KEY,
+    PIN_SIDE_KEY,
+    SILKSCREEN_KEY,
+    FRAME_KEY,
+)
 UNIT_KEYS = ("name", "sheets")
+EXCLUDE_KEY = "exclude"
+SILKSCREEN_KEYS = (EXCLUDE_KEY,)
+EXCLUDE_KEYS = ("position", "size")
+HOLE_KEY = "hole"
+FIDUCIAL_KEY = "fiducial"
+FRAME_KEYS = ("size", "corner_radius", HOLE_KEY, FIDUCIAL_KEY)
+HOLE_KEYS = ("diameter", "position")
+FIDUCIAL_KEYS = ("copper_diameter", "mask_diameter", "side", "position")
 
 
 def load_pin_rules(path: pathlib.Path) -> PinRules:
-    """Read and validate a TOML file of [[rule]] and optional [[unit]] tables."""
+    """Read and validate a TOML file of [[rule]] tables and the optional ones.
+
+    The optional tables are [[unit]], [silkscreen] and [frame].
+    """
     try:
         data = path.read_bytes()
     except OSError as e:
@@ -214,9 +284,154 @@ def load_pin_rules(path: pathlib.Path) -> PinRules:
             rules.append(parse_rule(table))
         except ValueError as e:
             raise PinRulesError(f"{path}: rule {number}: {e}") from e
+    try:
+        exclusions = load_silkscreen_exclusions(document)
+        frame = load_frame(document)
+    except ValueError as e:
+        raise PinRulesError(f"{path}: {e}") from e
     return PinRules(
-        tuple(rules), load_units(path, document), load_pin_side(path, document)
+        tuple(rules),
+        load_units(path, document),
+        load_pin_side(path, document),
+        exclusions,
+        frame,
     )
+
+
+def load_silkscreen_exclusions(document: dict[str, object]) -> tuple[ExclusionArea, ...]:
+    if SILKSCREEN_KEY not in document:
+        return ()
+    table = parse_table(document[SILKSCREEN_KEY], SILKSCREEN_KEYS, SILKSCREEN_KEY)
+    areas: list[ExclusionArea] = []
+    for number, item in enumerate(table_array(table, EXCLUDE_KEY, SILKSCREEN_KEY), 1):
+        location = f"{SILKSCREEN_KEY}: {EXCLUDE_KEY} {number}"
+        entry = parse_table(item, EXCLUDE_KEYS, location)
+        areas.append(
+            ExclusionArea(
+                parse_point(entry, "position", location),
+                parse_size(entry, "size", location),
+            )
+        )
+    return tuple(areas)
+
+
+def load_frame(document: dict[str, object]) -> Frame | None:
+    if FRAME_KEY not in document:
+        return None
+    table = parse_table(document[FRAME_KEY], FRAME_KEYS, FRAME_KEY)
+    size = parse_size(table, "size", FRAME_KEY)
+    corner_radius = parse_number(table, "corner_radius", FRAME_KEY)
+    if corner_radius < 0:
+        raise ValueError(f"{FRAME_KEY}: 'corner_radius' must not be negative")
+    half_short_side = min(size) / 2
+    if corner_radius > half_short_side:
+        raise ValueError(
+            f"{FRAME_KEY}: 'corner_radius' {corner_radius:g} is more than half "
+            f"the shorter side ({half_short_side:g})"
+        )
+
+    holes: list[FrameHole] = []
+    for number, item in enumerate(table_array(table, HOLE_KEY, FRAME_KEY), 1):
+        location = f"{FRAME_KEY}: {HOLE_KEY} {number}"
+        entry = parse_table(item, HOLE_KEYS, location)
+        holes.append(
+            FrameHole(
+                parse_positive(entry, "diameter", location),
+                parse_point(entry, "position", location),
+            )
+        )
+
+    fiducials: list[Fiducial] = []
+    for number, item in enumerate(table_array(table, FIDUCIAL_KEY, FRAME_KEY), 1):
+        location = f"{FRAME_KEY}: {FIDUCIAL_KEY} {number}"
+        entry = parse_table(item, FIDUCIAL_KEYS, location)
+        copper = parse_positive(entry, "copper_diameter", location)
+        mask = parse_positive(entry, "mask_diameter", location)
+        if mask < copper:
+            raise ValueError(
+                f"{location}: 'mask_diameter' {mask:g} is smaller than "
+                f"'copper_diameter' {copper:g}"
+            )
+        side = require(entry, "side", location)
+        if not isinstance(side, str):
+            raise ValueError(f"{location}: 'side' must be a string")
+        try:
+            board_side = parse_enum(BoardSide, side, "side")
+        except ValueError as e:
+            raise ValueError(f"{location}: {e}") from None
+        fiducials.append(
+            Fiducial(copper, mask, board_side, parse_point(entry, "position", location))
+        )
+    return Frame(size, corner_radius, tuple(holes), tuple(fiducials))
+
+
+def parse_table(
+    item: object, keys: tuple[str, ...], location: str
+) -> dict[str, object]:
+    if not isinstance(item, dict):
+        raise ValueError(f"{location}: must be a table")
+    table = cast(dict[str, object], item)  # TOML table keys are always strings
+    for key in table:
+        if key not in keys:
+            raise ValueError(
+                f"{location}: unknown key '{key}'; expected {', '.join(keys)}"
+            )
+    return table
+
+
+def table_array(table: dict[str, object], key: str, location: str) -> list[object]:
+    items = table.get(key, [])
+    if not isinstance(items, list):
+        raise ValueError(
+            f"{location}: '{key}' must be an array of tables, written "
+            f"[[{location}.{key}]]"
+        )
+    return cast(list[object], items)
+
+
+def require(table: dict[str, object], key: str, location: str) -> object:
+    if key not in table:
+        raise ValueError(f"{location}: missing '{key}'")
+    return table[key]
+
+
+def is_number(value: object) -> bool:
+    # TOML booleans are Python bools, which are ints.
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def parse_number(table: dict[str, object], key: str, location: str) -> float:
+    value = require(table, key, location)
+    if not is_number(value):
+        raise ValueError(f"{location}: '{key}' must be a number")
+    return float(cast(float, value))
+
+
+def parse_positive(table: dict[str, object], key: str, location: str) -> float:
+    value = parse_number(table, key, location)
+    if value <= 0:
+        raise ValueError(f"{location}: '{key}' must be positive, not {value:g}")
+    return value
+
+
+def parse_point(table: dict[str, object], key: str, location: str) -> Point:
+    value = require(table, key, location)
+    if not isinstance(value, list):
+        raise ValueError(f"{location}: '{key}' must be [x, y] in mm")
+    items = cast(list[object], value)
+    if len(items) != 2 or not all(is_number(v) for v in items):
+        raise ValueError(f"{location}: '{key}' must be [x, y] in mm")
+    x, y = cast(list[float], items)
+    return (float(x), float(y))
+
+
+def parse_size(table: dict[str, object], key: str, location: str) -> Point:
+    width, height = parse_point(table, key, location)
+    if width <= 0 or height <= 0:
+        raise ValueError(
+            f"{location}: '{key}' must be [width, height] with both positive"
+        )
+    return (width, height)
 
 
 def load_pin_side(path: pathlib.Path, document: dict[str, object]) -> PinSide | None:
