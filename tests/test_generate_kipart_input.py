@@ -322,7 +322,7 @@ def test_clustered_power_out_rail_is_named_by_net_and_never_hidden(
 
     assert [(row[1], row[2], row[3], row[4], row[5]) for row in rows] == [
         ("+12V", "1", "top", "power_out", ""),
-        ("+12V", "2", "top", "power_out", ""),
+        ("+12V", "2", "top", "passive", ""),
         ("TP1:SIG", "3", "left", "passive", ""),
     ]
 
@@ -339,7 +339,67 @@ def test_unclustered_power_out_rail_keeps_ref_net_names(fake_board, tmp_path) ->
     assert [(row[1], row[5]) for row in rows] == [("J3:+12V", ""), ("J5:+12V", "")]
 
 
-@pytest.mark.parametrize("pin_type", [PinType.POWER_OUT, PinType.PASSIVE])
+@pytest.mark.parametrize("single_unit", [False, True])
+@pytest.mark.parametrize("cluster_power", [False, True])
+@pytest.mark.parametrize("pin_type", [PinType.POWER_OUT, PinType.OUTPUT])
+def test_only_the_first_pin_of_a_net_keeps_a_driving_type(
+    fake_board, tmp_path, pin_type: PinType, cluster_power: bool, single_unit: bool
+) -> None:
+    rules = PinRules(
+        (
+            PinRule(r"^\+12V$", pin_type, PowerRole.RAIL),
+            PinRule(r"^OUT$", pin_type),
+        )
+    )
+
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("J3", "+12V"), ("J5", "+12V"), ("J4", "+12V"), ("U1", "OUT"), ("U2", "OUT")],
+        rules,
+        cluster_power=cluster_power,
+        single_unit=single_unit,
+    )
+
+    assert [(row[2], row[4]) for row in rows] == [
+        ("1", str(pin_type)),
+        ("2", "passive"),
+        ("3", "passive"),
+        ("4", str(pin_type)),
+        ("5", "passive"),
+    ]
+
+
+def test_each_net_keeps_its_own_driving_pin(fake_board, tmp_path) -> None:
+    rules = PinRules((PinRule(r"^\+", PinType.POWER_OUT, PowerRole.RAIL),))
+
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("J3", "+12V"), ("J4", "+5V"), ("J5", "+12V"), ("J6", "+5V")],
+        rules,
+    )
+
+    assert [(row[1], row[4]) for row in rows] == [
+        ("J3:+12V", "power_out"),
+        ("J5:+12V", "passive"),
+        ("J4:+5V", "power_out"),
+        ("J6:+5V", "passive"),
+    ]
+
+
+def test_repeated_input_pins_keep_their_type(fake_board, tmp_path) -> None:
+    rows = write_csv_rows(
+        fake_board,
+        tmp_path,
+        [("J3", "+5V"), ("J4", "+5V")],
+        BUILTIN_PIN_RULES,
+    )
+
+    assert [row[4] for row in rows] == ["power_in", "power_in"]
+
+
+@pytest.mark.parametrize("pin_type", [PinType.BIDIRECTIONAL, PinType.PASSIVE])
 def test_clustered_ground_not_typed_power_in_is_named_by_net_and_never_hidden(
     fake_board, tmp_path, pin_type: PinType
 ) -> None:
@@ -589,7 +649,7 @@ def test_main_names_every_power_pin_by_net_but_hides_only_power_in_repeats(
     rows = read_csv_rows(tmp_path / "dut.csv")
     assert [(row[1], row[4], row[5]) for row in rows if row[3] == "top"] == [
         ("+12V", "power_out", ""),
-        ("+12V", "power_out", ""),
+        ("+12V", "passive", ""),
         ("PICO_3V3", "power_in", ""),
         ("PICO_3V3", "power_in", "Y"),
     ]
@@ -779,6 +839,27 @@ def test_without_power_unit_power_pins_stay_on_their_sheets_unit(
         ("ADC", "+5V", "1", "Y"),
         ("ADC", "H1:/ADC/AIN0", "3", ""),
         ("ADC", "GND", "5", "Y"),
+    ]
+
+
+def test_a_driving_net_in_several_units_keeps_its_type_in_the_first_unit_only(
+    sheet_board, tmp_path
+) -> None:
+    board = sheet_board(POWER_SHEET_PADS)
+    rules = dataclasses.replace(
+        CTRL_ADC_RULES,
+        rules=(
+            PinRule(r"^\+5V$", PinType.POWER_OUT, PowerRole.RAIL),
+            *CTRL_ADC_RULES.rules,
+        ),
+    )
+
+    rows = unit_csv_rows(board, tmp_path, rules)
+
+    # CTRL's table comes first, so its pin drives the net though ADC's has the lower number.
+    assert [(row[0], row[1], row[2], row[4]) for row in rows if "+5V" in row[1]] == [
+        ("CTRL", "J1:+5V", "2", "power_out"),
+        ("ADC", "H1:+5V", "1", "passive"),
     ]
 
 
