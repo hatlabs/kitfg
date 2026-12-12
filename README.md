@@ -91,7 +91,7 @@ KiCad connects hidden `power_in` pins to the global net of the same name, not to
 
 Clustering applies only to `power_in` pins whose net has a power role, so the [pin classification rules](#pin-classification-rules) decide which pins are hidden and joined to same-named global nets; a broad rail rule can hide DUT pins you meant to keep separate. Power rules also set pin numbering, with rails first and grounds last, and the footprint's pad numbers follow the pin numbers. Adding, removing or changing a power rule therefore renumbers the pins and pads of a regenerated part.
 
-Put every pin on the left side of a single unit named after the symbol, instead of one unit per hierarchical sheet, and keep the CSV row order when building the symbol. Use this for DUT parts:
+Put every pin on the left side of a single unit named after the symbol, instead of one unit per schematic footprint or the rules file's [units](#symbol-units), and keep the CSV row order when building the symbol. Use this for DUT parts:
 
 ```shell
 generate-kipart-input my_pcb --single-unit
@@ -149,9 +149,41 @@ type = "bidirectional"
 
 Rules are tried in order and the first match wins, so put specific rules such as `^PICO_3V3_EN$` above broad ones such as `3V3`. A net that matches no rule, an empty net name, a pad with no net and a net KiCad names `unconnected-(…)` for an unused schematic pin each give a `passive` pin on the left with no power role. The rules are not tried for the last three, so a rule such as `3V3` cannot make an unused `3V3` pin a rail. A rule with `type = "power_in"` and no `power` is allowed, but its pins are treated as signals for side, numbering and `--cluster-power`. See the warning under `--cluster-power` above about how power rules change pin numbering and clustering.
 
-The file is checked before KiCad is contacted. A file that cannot be read, is not valid TOML, has no rules, has a top-level key other than `rule`, or has a rule with a missing or unknown key, a non-string value, an invalid pattern, or an unknown `type` or `power` stops the run with an error naming the file and the rule number, and nothing is written.
+The file is checked before KiCad is contacted. A file that cannot be read, is not valid TOML, has no rules, has a top-level key other than `rule`, `unit` and `power_unit`, or has a rule with a missing or unknown key, a non-string value, an invalid pattern, or an unknown `type` or `power` stops the run with an error naming the file and the rule number, and nothing is written.
 
-`scripts/merge_csv_mappings.py` keeps the old CSV's unit, side and type for every pin it matches by name, so after a merge a rule change reaches only the pins that are new in the regenerated CSV.
+`scripts/merge_csv_mappings.py` keeps the old CSV's unit, side and type for every pin it matches by name, so after a merge a rule change reaches only the pins that are new in the regenerated CSV. To name units without a merge, define them in the rules file ([Symbol Units](#symbol-units)).
+
+### Symbol Units
+
+Without unit tables, every footprint with testable pads becomes its own unit, named from the UUIDs of its sheet path (`Unit-1c:23`). The rules file can instead say which schematic sheets go into which unit:
+
+```toml
+power_unit = "POWER"
+
+[[rule]]
+pattern = '^GND'
+type = "power_in"
+power = "ground"
+
+[[unit]]
+name = "POWER"
+
+[[unit]]
+name = "CTRL"
+sheets = ['^/Control Header/$']
+
+[[unit]]
+name = "CSA"
+sheets = ['^/Current Sense/']
+```
+
+- `name`: the unit name, unique in the file.
+- `sheets`: Python regular expressions, matched with `re.search`, case-insensitively, against the sheet of the pad's footprint as KiCad names it: `/` for the root sheet, `/Current Sense/INA199 1/` for a nested sheet. Every sheet name contains `/`, so anchor patterns: `^/$` matches only the root sheet, `^/Current Sense/` covers every instance below that sheet, and `^$` matches footprints that are not from the schematic, shown as `(no sheet)` in errors. A pad goes into the first unit, in file order, with a matching expression.
+- `power_unit` (optional): the name of one of the units. Every pin whose rule gives it a power role (`rail` or `ground`) goes there, whatever its sheet, and `--cluster-power` works as before. Only this unit may leave out `sheets`. TOML attaches a key written after a table to that table, so put `power_unit` above the first `[[rule]]`. Without `power_unit`, power pins go into their sheet's unit.
+
+The order of the unit tables sets the unit numbers in the symbol. One sheet goes into one unit; a sheet cannot be split between units. Unit tables change only unit names and order: pin numbers, and so the footprint's pad numbers, are the same with and without them.
+
+kipy does not give sheet names, so they are read from the saved board file, matched to the open board's footprints by their symbol path. Save the board in KiCad before generating. The run stops without writing files when a footprint of the open board is not in the saved file, and when pins lie on a sheet that no unit matches; the error lists each unmatched sheet with a footprint on it, so a new sheet is never put into a unit silently. `--single-unit` ignores the unit tables and does not read the board file.
 
 ### Customizing the Generated CSV
 
@@ -180,7 +212,7 @@ This customization ensures the symbol accurately represents the DUT's functional
 
 The tool generates a KiPart-compatible CSV with the following initial features:
 
-- **Multi-unit symbols**: Each hierarchical sheet becomes a symbol unit with UUID-based naming (e.g., `Unit-0a:07`)
+- **Multi-unit symbols**: Each footprint becomes a symbol unit with UUID-based naming (e.g., `Unit-0a:07`), unless the rules file maps sheets to [named units](#symbol-units)
 - **Smart pin naming**: Uses `REF:NET` format (footprint reference + net name) with spaces replaced by underscores
 - **Rule-based pin classification**: Each pin's type and power role come from the first [pin classification rule](#pin-classification-rules) that matches the last segment of its net name (`/Power/EN` is matched as `EN`); pins matching no rule are `passive`, so without `--pin-rules` every pin that is not a rail or a ground is `passive`
 - **Pin positioning**: Power rails on top, grounds on the bottom, other pins on the left. The built-in rules treat nets starting with `+` and containing `V` (`+3V3`, `+5V`) as rails and nets starting with a ground name such as `GND`, `AGND` or `VSS` as grounds

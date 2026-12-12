@@ -36,8 +36,10 @@ generate-kipart-input output/dut --symbol-name "MyPCB"
 #   --side {front,back}    only plated through-hole pads of footprints on that side
 #   --no-test-points       leave out SMD pads of bottom-side TestPoint_ footprints
 #   --min-drill MM         leave out plated through-hole pads with a smaller drill
-#   --pin-rules FILE       TOML pin classification rules replacing the built-ins;
-#                          copy example_pin_rules.toml and edit it
+#   --pin-rules FILE       TOML pin classification rules replacing the built-ins,
+#                          optionally with [[unit]] tables mapping sheets to units;
+#                          copy example_pin_rules.toml and edit it; save the board
+#                          first, since unit sheet names come from the board file
 kipart output/dut.csv -o output/dut.kicad_sym
 # For a DUT part generated with --single-unit, keep the CSV row order:
 kipart output/dut.csv -s row -o output/dut.kicad_sym
@@ -87,16 +89,21 @@ The codebase is organized into these modules:
 - Entry point of `generate-kipart-input`: turns the open board into a KiPart CSV and a matching `.kicad_mod` footprint for a test-jig DUT part
 - Key functions:
   - `extract_pcb_pins()`: Collects testable pads via `kitfg.get_all_testable_pads_with_footprints()` and numbers pins in sorted order (rails first, grounds last, then by pin name), taking the power role from the given `PinRules`
-  - `build_uuid_mappings()`: Maps hierarchical sheet paths to symbol unit names (`Unit-root`, `Unit-0a:07`)
-  - `write_kipart_csv()`: Writes the multi-unit KiPart CSV with type and side from the given `PinRules`, optionally clustering `power_in` pins that have a power role
+  - `build_uuid_mappings()`: Without unit tables, names one unit per schematic footprint from the UUIDs of its sheet path (`Unit-0a:07`); footprints without a symbol share `Unit-root`
+  - `assign_configured_units()`: With `[[unit]]` tables (and no `--single-unit`), sets each pin's unit after numbering: power-role pins to `power_unit` when set, others to the first unit matching the footprint's sheet name; unmatched sheets or footprints missing from the saved board raise `UnitAssignmentError`, which `main()` reports before writing files
+  - `write_kipart_csv()`: Writes the multi-unit KiPart CSV with type and side from the given `PinRules`, optionally clustering `power_in` pins that have a power role; with configured units, rows are grouped in unit-table order, because KiPart numbers units by first appearance
   - `write_kicad_footprint()`: Writes THT pads at the pad positions plus the board outline on F.Fab
 
 ### `pin_rules.py` (Pin Classification Rules)
 - `PinRules`: ordered `PinRule`s (regex `pattern`, KiPart `type`, optional `power` role `rail`/`ground`); `classify()` matches the net's last path segment with case-insensitive `re.search`, first match wins, and falls back to `passive` with no role; empty names, `NO_NET` pads and KiCad `unconnected-(…)` nets skip the rules and get the fallback
 - `PinClassification`: derives side, numbering priority and clusterability from the type and power role
 - `BUILTIN_PIN_RULES`: the defaults, only a ground-prefix rule and the `^\+.*v` rail rule, so every other net is `passive`; signal types come from a project's rules file. `example_pin_rules.toml` must load to an equal object (tested); its signal rules are commented-out examples
-- `load_pin_rules()`: reads and validates a TOML file of `[[rule]]` tables, raising `PinRulesError` naming the file and rule number
+- `load_pin_rules()`: reads and validates a TOML file of `[[rule]]` tables, optional `[[unit]]` tables (`name`, `sheets` regexes) and a top-level `power_unit`, raising `PinRulesError` naming the file and the rule or unit number
+- `UnitMap`: the unit tables in file order (`names`) and `unit_for_sheet()`, first match with case-insensitive `re.search` on the sheet name (`/`, `/Current Sense/INA199 1/`); `PinRules.units` is `None` without unit tables
 - `generate-kipart-input` passes one rules object (`--pin-rules` or the built-ins) to both `extract_pcb_pins()` and `write_kipart_csv()`
+
+### `sheet_names.py` (Sheet Names from the Board File)
+- kipy gives no sheet names (`SheetPath.path_human_readable` is empty), so `read_sheet_names()` scans the saved `.kicad_pcb` for each footprint's `(path …)` and `(sheetname …)`; `footprint_path_key()` builds the same path from a kipy footprint's `sheet_path` KIIDs, and `board_file_path()` finds the file from `board.document` (never `board.get_project()`, which changes the board's document)
 
 ### `scripts/merge_symbol_simple.py` (Symbol Merge)
 - Standalone script, not part of the package
