@@ -420,7 +420,8 @@ def extract_pcb_pins(
     units = configured_units(rules, single_unit)
     if units is None:
         print(
-            f"Found {len(sheet_mapping)} unique sheets: {list(sheet_mapping.values())}"
+            f"Found {len(sheet_mapping)} units (one per schematic footprint, the rest in Unit-root): "
+            f"{list(sheet_mapping.values())}"
         )
         return pins, sheet_mapping, sheet_uuid_mapping
 
@@ -438,8 +439,9 @@ def write_kipart_csv(
 ):
     """Write pin data to a KiPart CSV.
 
-    By default each hierarchical sheet becomes a unit and pins are placed by
-    net type. With units configured in the rules, rows are grouped by unit in
+    By default each footprint from the schematic becomes a unit named from its
+    sheet path's UUIDs, footprints without a symbol share Unit-root, and pins
+    are placed by net type. With units configured in the rules, rows are grouped by unit in
     table order, since kipart numbers units by first appearance. With
     single_unit, every pin goes into one unit named after the symbol, on the
     left side.
