@@ -2080,6 +2080,18 @@ def test_fiducial_is_copper_and_mask_only_with_its_mask_opening(
     assert child(pad, "size") == ["size", "1", "1"]
     assert child(pad, "layers")[1:] == layers
     assert child(pad, "solder_mask_margin") == ["solder_mask_margin", "0.75"]
+    assert child(pad, "property") == ["property", "pad_prop_fiducial_glob"]
+
+
+def test_fiducial_clearance_keeps_copper_out_of_its_mask_opening(fake_board, tmp_path) -> None:
+    fiducial = Fiducial(1.0, 2.0, BoardSide.FRONT, (-110.0, 95.0))
+    footprint = write_with_frame(
+        fake_board, tmp_path, Frame((260.0, 200.0), 3.0, (), (fiducial,))
+    )
+
+    (pad,) = unnumbered_pads(footprint)
+    # 0.5 mm mask margin plus 0.1 mm keeps a copper pour out of the opening.
+    assert child(pad, "clearance") == ["clearance", "0.6"]
 
 
 def test_without_frame_there_are_no_edge_cuts_and_no_extra_pads(fake_board, tmp_path) -> None:
