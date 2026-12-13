@@ -394,9 +394,13 @@ def board_outline_polygon(outline: sg.LinearRing) -> sg.Polygon | None:
 
     None when the ring gives no valid area.
     """
-    polygon = shapely.set_precision(
-        sg.Polygon([(x, -y) for x, y in outline.coords]), OUTLINE_SNAP_MM
-    )
+    try:
+        polygon = shapely.set_precision(
+            sg.Polygon([(x, -y) for x, y in outline.coords]), OUTLINE_SNAP_MM
+        )
+    except shapely.errors.GEOSException:
+        # GEOS cannot snap some invalid rings, a self-crossing one among them.
+        return None
     if not isinstance(polygon, sg.Polygon) or polygon.is_empty or not polygon.is_valid:
         return None
     return polygon

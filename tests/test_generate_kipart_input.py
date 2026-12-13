@@ -18,6 +18,7 @@ from kipy.board_types import (
     BoardSegment,
     BoardShape,
     BoardText,
+    BoardTextBox,
     Field,
 )
 from kipy.geometry import Box2, Vector2
@@ -1306,10 +1307,16 @@ def bezier(layer_id, start, control1, control2, end, width_mm=0.12) -> BoardBezi
 
 
 def polygon(layer_id, points, width_mm=0.0, filled=True) -> BoardPolygon:
+    """Each of `points` is an (x, y) vertex or a (start, mid, end) arc vertex."""
     proto = BoardGraphicShape()
     outline = proto.shape.polygon.polygons.add().outline
-    for x, y in points:
-        outline.nodes.add().point.CopyFrom(nm(x, y).proto)
+    for vertex in points:
+        if isinstance(vertex[0], tuple):
+            arc_node = outline.nodes.add().arc
+            for part, xy_mm in zip((arc_node.start, arc_node.mid, arc_node.end), vertex):
+                part.CopyFrom(nm(*xy_mm).proto)
+        else:
+            outline.nodes.add().point.CopyFrom(nm(*vertex).proto)
     outline.closed = True
     return with_stroke(BoardPolygon(proto=proto), layer_id, width_mm, filled)
 
@@ -1389,6 +1396,26 @@ def test_polygons_keep_their_points_and_fill(fake_board, tmp_path) -> None:
     xys = [tuple(float(v) for v in xy[1:]) for xy in children(child(filled, "pts"), "xy")]
     assert xys == [(-1.0, 0.0), (1.0, 0.0), (1.0, 1.0)]
     assert stroke_width(unfilled) == 0.1
+
+
+# A polygon with a rounded right side: two corners, an arc vertex, a corner.
+ARC_POLYGON_POINTS = [(0.0, 0.0), ((2.0, 0.0), (3.0, 1.0), (2.0, 2.0)), (0.0, 2.0)]
+
+
+def test_polygon_arc_vertices_keep_start_mid_and_end(fake_board, tmp_path) -> None:
+    item = polygon(BL.BL_F_SilkS, ARC_POLYGON_POINTS)
+
+    footprint = write_with_silkscreen(fake_board, tmp_path, [item], grid_origin=(1.0, 0.5))
+
+    (written,) = silk(footprint, "fp_poly")
+    pts = child(written, "pts")
+    assert [entry[0] for entry in pts[1:]] == ["xy", "arc", "xy"]
+    written_arc = child(pts, "arc")
+    assert [point(written_arc, head) for head in ("start", "mid", "end")] == [
+        (1.0, -0.5),
+        (2.0, 0.5),
+        (1.0, 1.5),
+    ]
 
 
 def test_rectangle_keeps_its_corners_and_fill(fake_board, tmp_path) -> None:
@@ -1511,7 +1538,7 @@ class SilkBoard:
     def __init__(
         self,
         shapes: Sequence[BoardShape] = (),
-        texts: Sequence[BoardText] = (),
+        texts: Sequence[BoardText | BoardTextBox] = (),
         footprints: Sequence[SimpleNamespace] = (),
         boxes: dict[str, Box2] | None = None,
         variables: dict[str, str] | None = None,
@@ -1647,6 +1674,27 @@ def test_hidden_fields_are_skipped_and_visible_ones_copied() -> None:
     assert texts_of(kf.get_silkscreen_items(board)) == ["C3"]
 
 
+def text_box(layer_id, value) -> BoardTextBox:
+    item = BoardTextBox()
+    item.layer = layer_id
+    item.value = value
+    return item
+
+
+def test_text_boxes_are_skipped_and_counted(capsys) -> None:
+    board = SilkBoard(
+        texts=[text(BL.BL_F_SilkS, "kept", (0.0, 0.0)), text_box(BL.BL_F_SilkS, "board box")],
+        footprints=[
+            silk_footprint("U1", texts=[text_box(BL.BL_F_SilkS, "footprint box")])
+        ],
+    )
+
+    items = kf.get_silkscreen_items(board)
+
+    assert items == [board.texts[0]]
+    assert "Silkscreen: 2 text boxes not copied" in capsys.readouterr().out
+
+
 def with_id(item, item_id: str):
     item.proto.id.value = item_id
     return item
@@ -1729,6 +1777,29 @@ def test_footprint_writer_reports_items_dropped_per_layer(
     assert "Silkscreen: 2 items copied" in out
     assert "dropped by exclusion areas: F.SilkS 1, B.SilkS 1" in out
     assert "no usable board outline" in out
+    assert len(silk(footprint, "fp_line")) == 2
+    assert silk(footprint, "fp_text") == []
+
+
+def test_main_passes_silkscreen_exclusions_from_rules_file(
+    run_main, fake_board, tmp_path, capsys
+) -> None:
+    board, items = exclusion_board()
+    FakeKiCad.board = board
+    fake_board(MAIN_PADS, grid_origin=EXCLUSION_ORIGIN, silkscreen=items, edge=None)
+    rules_path = tmp_path / "rules.toml"
+    rules_path.write_text(
+        CUSTOM_RULES_TOML
+        + "\n[[silkscreen.exclude]]\nposition = [0.0, 0.0]\nsize = [20.0, 20.0]\n"
+    )
+
+    status = run_main(
+        str(tmp_path / "dut"), "--symbol-name", "DUT", "--pin-rules", str(rules_path)
+    )
+
+    assert status == 0
+    assert "dropped by exclusion areas: F.SilkS 1, B.SilkS 1" in capsys.readouterr().out
+    footprint = parse_sexpr((tmp_path / "dut.kicad_mod").read_text())
     assert len(silk(footprint, "fp_line")) == 2
     assert silk(footprint, "fp_text") == []
 
@@ -1816,6 +1887,32 @@ def test_without_an_outline_nothing_is_dropped_and_a_warning_is_printed(
     assert board.box_requests == []
 
 
+# A ring crossing itself, Y negated like kf.get_edge returns it.
+BOW_TIE_EDGE = sg.LinearRing([(100.0, -10.0), (140.0, -40.0), (140.0, -10.0), (100.0, -40.0)])
+
+
+def test_self_crossing_outline_gives_no_polygon() -> None:
+    assert kf.board_outline_polygon(BOW_TIE_EDGE) is None
+
+
+def test_unusable_outline_is_still_drawn_but_drops_nothing(
+    fake_board, tmp_path, capsys
+) -> None:
+    board, items = outline_board()
+
+    footprint = write_with_silkscreen(
+        fake_board, tmp_path, items, board=board, edge=BOW_TIE_EDGE
+    )
+
+    out = capsys.readouterr().out
+    fab_lines = [line for line in children(footprint, "fp_line") if layer(line) == ["F.Fab"]]
+    assert len(fab_lines) == 4
+    assert "Warning: no usable board outline; copying silkscreen on and off the board" in out
+    assert "dropped off the board" not in out
+    assert len(silk(footprint, "fp_line")) == 3
+    assert board.box_requests == []
+
+
 KICAD_CLI = shutil.which("kicad-cli") or "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"
 
 
@@ -1827,6 +1924,7 @@ def test_kicad_upgrade_round_trip_keeps_every_silkscreen_item(fake_board, tmp_pa
         circle(BL.BL_B_SilkS, (5.0, 5.0), 1.0, filled=True),
         rectangle(BL.BL_B_SilkS, (1.0, 1.0), (3.0, 2.0)),
         polygon(BL.BL_F_SilkS, [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0)]),
+        polygon(BL.BL_B_SilkS, ARC_POLYGON_POINTS),
         bezier(BL.BL_F_SilkS, (0.0, 0.0), (1.0, 1.0), (2.0, 1.0), (3.0, 0.0)),
         knockout_text(),
         text(BL.BL_F_SilkS, 'quoted "x" (y)', (1.0, 2.0)),
@@ -1855,6 +1953,13 @@ def test_kicad_upgrade_round_trip_keeps_every_silkscreen_item(fake_board, tmp_pa
     assert child(font, "face") == ["face", "IBM Plex Sans Medm"]
     assert child(child(knockout, "effects"), "justify") == ["justify", "left", "bottom", "mirror"]
     assert [fill(item) for item in silk(after, "fp_circle")] == ["yes"]
+    (arc_poly,) = [item for item in silk(after, "fp_poly") if layer(item) == ["B.SilkS"]]
+    after_arc = child(child(arc_poly, "pts"), "arc")
+    assert [point(after_arc, head) for head in ("start", "mid", "end")] == [
+        (2.0, 0.0),
+        (3.0, 1.0),
+        (2.0, 2.0),
+    ]
     assert sorted(entry[1] for entry in children(after, "pad")) == ["", "", "", "1"]
     assert sorted(edge_cuts(after)) == sorted(edge_cuts(original))
     assert len(edge_cuts(after)) == 8
