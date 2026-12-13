@@ -127,6 +127,11 @@ FIDUCIAL_LAYERS = {
     BoardSide.BACK: ("B.Cu", "B.Mask"),
 }
 
+FIDUCIAL_CLEARANCE_BEYOND_MASK_MM = 0.1
+"""Keeps a copper pour outside the fiducial's mask opening, as KiCad's stock
+fiducials do; without it the pour fills into the opening and DRC reports a
+solder mask bridge."""
+
 # Each corner as the signs of its x and y.
 CORNERS = ((-1, -1), (1, -1), (1, 1), (-1, 1))
 
@@ -180,6 +185,7 @@ def frame_items(frame: Frame) -> list[list[SExpr]]:
         )
     for fiducial in frame.fiducials:
         copper = fiducial.copper_diameter
+        mask_margin = (fiducial.mask_diameter - copper) / 2
         items.append(
             node(
                 "pad",
@@ -188,8 +194,10 @@ def frame_items(frame: Frame) -> list[list[SExpr]]:
                 Symbol("circle"),
                 xy("at", *fiducial.position),
                 node("size", copper, copper),
+                node("property", Symbol("pad_prop_fiducial_glob")),
                 node("layers", *FIDUCIAL_LAYERS[fiducial.side]),
-                node("solder_mask_margin", (fiducial.mask_diameter - copper) / 2),
+                node("solder_mask_margin", mask_margin),
+                node("clearance", mask_margin + FIDUCIAL_CLEARANCE_BEYOND_MASK_MM),
             )
         )
     return items
