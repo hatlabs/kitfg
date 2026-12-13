@@ -22,8 +22,8 @@ class Annotation(NamedTuple):
     C: HoleType
 
 
-class AnnotationsError(Exception):
-    """An [annotations] table that cannot be read."""
+class ConfigError(Exception):
+    """A fixture config that cannot be read, naming the file."""
 
 
 def parse_annotations_table(value: dict) -> dict[str, Annotation]:
@@ -38,7 +38,9 @@ def parse_annotations_table(value: dict) -> dict[str, Annotation]:
         assert len(annotation) == 3
         holes: list[HoleType] = []
         for hole in annotation:
-            type_ = hole.pop("type")
+            type_ = hole.pop("type", None)
+            if type_ is None:
+                raise ValueError(f"{marker}: hole entry without a type")
             if type_ == "None":
                 holes.append(None)
                 continue
@@ -51,30 +53,6 @@ def parse_annotations_table(value: dict) -> dict[str, Annotation]:
         return Annotation(A=holes[0], B=holes[1], C=holes[2])
 
     return {key: _parse_annotation(key, val) for key, val in value.items()}
-
-
-def load_annotations(file_path: str) -> dict[str, Annotation]:
-    """Read only the [annotations] table of a fixture config, ignoring its other tables."""
-    try:
-        data = toml.load(file_path)
-    except (OSError, toml.TomlDecodeError) as e:
-        raise AnnotationsError(f"{file_path}: {e}") from e
-    if "annotations" not in data:
-        raise AnnotationsError(f"{file_path}: no [annotations] table")
-    try:
-        return parse_annotations_table(data["annotations"])
-    except ValueError as e:
-        if not isinstance(e, ValidationError):
-            raise AnnotationsError(f"{file_path}: {e}") from e
-        raise AnnotationsError(
-            f"{file_path}: each [annotations] entry must be three tables with a type "
-            f"and the hole's sizes ({type(e).__name__}: {e})"
-        ) from e
-    except (AssertionError, KeyError, TypeError, AttributeError) as e:
-        raise AnnotationsError(
-            f"{file_path}: each [annotations] entry must be three tables with a type "
-            f"and the hole's sizes ({type(e).__name__}: {e})"
-        ) from e
 
 
 class Project(BaseModel):
@@ -152,3 +130,11 @@ class Config(BaseModel):
 def parse_config(file_path: str) -> Config:
     data = toml.load(file_path)
     return Config.model_validate(data)
+
+
+def load_config(file_path: str) -> Config:
+    """parse_config, with every way the file can be unreadable as a ConfigError."""
+    try:
+        return parse_config(file_path)
+    except (OSError, toml.TomlDecodeError, ValidationError, TypeError, AttributeError) as e:
+        raise ConfigError(f"{file_path}: {e}") from e

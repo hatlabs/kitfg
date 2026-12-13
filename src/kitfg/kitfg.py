@@ -33,6 +33,11 @@ PAD_ANNOTATION = re.compile(r"TestFixture_(P\d+|NoPin)$")
 fixture features (alignment pins, pressure pins, pillars) and leave pads alone."""
 
 
+NO_PIN = "TestFixture_NoPin"
+PAD_MARKER_RADIUS_MM = 1.0
+"""A pad-annotating marker within this distance annotates the pad."""
+
+
 def annotates_pad(footprint: kbt.FootprintInstance) -> bool:
     return PAD_ANNOTATION.match(footprint.definition.id.name) is not None
 
@@ -107,7 +112,7 @@ def get_tht_pads(board: kipy.board.Board) -> list[kbt.Pad]:
 def get_unannotated(
     pads: list[kbt.Pad],
     annotation_footprints: list[kbt.FootprintInstance],
-    radius_mm=1.0,
+    radius_mm=PAD_MARKER_RADIUS_MM,
 ) -> list[kbt.Pad]:
     """
     Get all pads that don't have a pad-annotating marker within
@@ -258,9 +263,9 @@ def get_all_testable_pads_with_footprints(
     """
     pad_footprint_pairs = []
 
-    # Pads already annotated are left out.
+    # A NoPin marker leaves its pad out; a pogo marker only sizes its pad.
     annotation_footprints = [
-        fp for fp in get_annotation_footprints(board) if annotates_pad(fp)
+        fp for fp in get_annotation_footprints(board) if fp.definition.id.name == NO_PIN
     ]
 
     # Get all footprints
@@ -279,13 +284,13 @@ def get_all_testable_pads_with_footprints(
         try:
             for pad in footprint.definition.pads:
                 if is_selected_pad(pad, footprint, selection):
-                    # Unannotated: no pad-annotating marker within 1 mm.
+                    # Left out: a NoPin marker within 1 mm.
                     pad_pos_nm = pad.position
                     is_unannotated = True
                     for annotation in annotation_footprints:
                         annotation_pos_nm = annotation.position
                         distance = (annotation_pos_nm - pad_pos_nm).length()
-                        if distance < 1.0 * 1e6:  # 1mm radius in nm
+                        if distance < PAD_MARKER_RADIUS_MM * 1e6:
                             is_unannotated = False
                             break
 

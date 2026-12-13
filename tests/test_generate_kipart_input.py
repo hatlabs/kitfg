@@ -30,7 +30,7 @@ import kitfg.generate_kipart_input as gki
 import kitfg.kitfg as kf
 from pydantic import ValidationError
 
-from kitfg.config import Annotation, AnnotationsError, load_annotations, parse_config
+from kitfg.config import Annotation, Config, ConfigError, load_config, parse_config
 from kitfg.pin_rules import (
     BUILTIN_PIN_RULES,
     BoardSide,
@@ -2141,9 +2141,21 @@ HALMET_MARKERS = (
 )
 
 
-SANDWICH_ANNOTATIONS_TOML = """
+REPO = Path(__file__).resolve().parent.parent
+
+SANDWICH_ANNOTATIONS = """
 [annotations]
 "TestFixture_NoPin" = [{ type = "None" }, { type = "None" }, { type = "None" }]
+"TestFixture_P75" = [
+    { type = "SimpleHole", diameter_mm = 1.4 },
+    { type = "SimpleHole", diameter_mm = 1.4 },
+    { type = "None" },
+]
+"TestFixture_P100" = [
+    { type = "CounterboreHole", diameter_mm = 1.7, counterbore_diameter_mm = 3.0, counterbore_depth_mm = 0.5 },
+    { type = "SimpleHole", diameter_mm = 2.5 },
+    { type = "None" },
+]
 "TestFixture_AlignmentPin_5.0mm" = [
     { type = "SimpleHole", diameter_mm = 2.7 },
     { type = "SimpleHole", diameter_mm = 2.7 },
@@ -2157,10 +2169,26 @@ SANDWICH_ANNOTATIONS_TOML = """
 """
 
 
-def sandwich_annotations(tmp_path: Path, extra: str = "") -> dict[str, Annotation]:
+def sandwich_config_text(annotations: str = SANDWICH_ANNOTATIONS, project: str = "") -> str:
+    """example_config.toml with its [annotations] replaced; `project` replaces its [project]."""
+    head = (REPO / "example_config.toml").read_text().split("[annotations]")[0]
+    if project:
+        head = project + head[head.index("[plate]"):]
+    return head + annotations
+
+
+def write_sandwich_config(tmp_path: Path, **kwargs) -> Path:
     path = tmp_path / "fixture.toml"
-    path.write_text(SANDWICH_ANNOTATIONS_TOML + extra)
-    return load_annotations(str(path))
+    path.write_text(sandwich_config_text(**kwargs))
+    return path
+
+
+def sandwich_config(tmp_path: Path, **kwargs) -> Config:
+    return load_config(str(write_sandwich_config(tmp_path, **kwargs)))
+
+
+def pin(number: int, position: tuple[float, float], pad_type: str = "THT") -> gki.PinData:
+    return gki.PinData(number, "1", f"TP{number}:SIG", "SIG", position, pad_type, ROOT, "", "TestPoint")
 
 
 def test_without_a_config_only_alignment_pin_markers_get_holes() -> None:
@@ -2175,133 +2203,190 @@ def test_without_a_config_only_alignment_pin_markers_get_holes() -> None:
     assert {hole.diameter for hole in holes} == {2.7}
 
 
-def test_config_holes_are_the_plate_1_entries(tmp_path) -> None:
-    annotations = sandwich_annotations(
-        tmp_path,
-        '"TestFixture_P100" = [\n'
-        '    { type = "CounterboreHole", diameter_mm = 1.7, counterbore_diameter_mm = 3.0, counterbore_depth_mm = 0.5 },\n'
-        '    { type = "SimpleHole", diameter_mm = 2.5 },\n'
-        '    { type = "None" },\n'
-        "]\n",
-    )
-    markers = [*HALMET_MARKERS, ("TestFixture_P100", (140.0, 70.0))]
+def test_config_marker_holes_are_plate_a_entries_except_for_pad_markers(tmp_path) -> None:
+    markers = [*HALMET_MARKERS, ("TestFixture_P75", (140.0, 70.0))]
 
-    holes = gki.marker_holes(markers, annotations)
+    holes = gki.marker_holes(markers, sandwich_config(tmp_path))
 
-    # The pressure pin and NoPin markers have no plate-1 hole; a counterbore
-    # gives its through hole.
+    # Pressure pins have no plate A hole; P75 and NoPin size or leave out a pad.
     assert [(hole.marker, hole.diameter) for hole in holes] == [
         ("TestFixture_AlignmentPin_5.0mm", 2.7)
-    ] * 4 + [("TestFixture_P100", 1.7)]
+    ] * 4
 
 
 def test_a_marker_missing_from_the_config_is_an_error(tmp_path) -> None:
-    annotations = sandwich_annotations(tmp_path)
-    markers = [*HALMET_MARKERS, ("TestFixture_P75", (1.0, 1.0)), ("TestFixture_P50", (2.0, 2.0))]
+    markers = [*HALMET_MARKERS, ("TestFixture_P50", (2.0, 2.0)), ("TestFixture_P60", (3.0, 3.0))]
 
-    with pytest.raises(gki.MarkerHoleError, match="TestFixture_P50, TestFixture_P75"):
-        gki.marker_holes(markers, annotations)
+    with pytest.raises(gki.FixtureConfigError, match="TestFixture_P50, TestFixture_P60"):
+        gki.marker_holes(markers, sandwich_config(tmp_path))
+
+
+def test_a_pogo_marker_without_a_pad_is_an_error(tmp_path) -> None:
+    markers = [("TestFixture_P75", (10.0, 10.0)), ("TestFixture_P75", (50.0, 50.0)), ("TestFixture_NoPin", (60.0, 60.0))]
+
+    with pytest.raises(gki.FixtureConfigError, match=r"TestFixture_P75 at \(50.0, 50.0\)"):
+        gki.pad_drills([pin(1, (10.0, 10.0))], markers, sandwich_config(tmp_path), 1.0, 2.0)
+
+
+def test_pad_drills_come_from_the_pogo_marker_or_the_auto_annotation_type(tmp_path) -> None:
+    config = sandwich_config(
+        tmp_path,
+        project='[project]\nname = "DUT"\ntest_point_auto_annotation_type = "TestFixture_P75"\n'
+        'tht_pad_auto_annotation_type = "TestFixture_P100"\n\n',
+    )
+    pins = [pin(1, (10.0, 10.0), "SMD"), pin(2, (20.0, 10.0)), pin(3, (30.0, 10.0)), pin(4, (40.0, 10.0), "SMD")]
+    markers = [("TestFixture_P100", (10.5, 10.5)), ("TestFixture_P75", (30.0, 10.9))]
+
+    drills = gki.pad_drills(pins, markers, config, pad_drill=1.0, pad_size=2.0)
+
+    # 1 and 3 by their markers; 2 by the THT auto type and 4 by the test point
+    # auto type; a counterbore gives its through hole.
+    assert drills == {1: 1.7, 2: 1.7, 3: 1.4, 4: 1.4}
+
+
+def test_a_nopin_marker_without_a_pad_is_not_an_orphan(tmp_path) -> None:
+    markers = [("TestFixture_P75", (10.0, 10.0)), ("TestFixture_NoPin", (60.0, 60.0))]
+
+    assert gki.pad_drills([pin(1, (10.0, 10.0))], markers, sandwich_config(tmp_path), 1.0, 2.0) == {1: 1.4}
+
+
+def test_without_a_config_every_pad_gets_the_pad_drill() -> None:
+    pins = [pin(1, (0.0, 0.0), "SMD"), pin(2, (5.0, 0.0))]
+
+    assert gki.pad_drills(pins, HALMET_MARKERS, None, 1.2, 2.0) == {1: 1.2, 2: 1.2}
 
 
 @pytest.mark.parametrize(
-    ("content", "message"),
+    ("project", "pad_size", "message"),
+    [
+        ('[project]\nname = "DUT"\n\n', 2.0, "pin 1 .*no \\[project\\] tht_pad_auto_annotation_type"),
+        ('[project]\nname = "DUT"\ntht_pad_auto_annotation_type = "TestFixture_NoPin"\n\n', 2.0, "TestFixture_NoPin has no plate A hole"),
+        ('[project]\nname = "DUT"\ntht_pad_auto_annotation_type = "TestFixture_P99"\n\n', 2.0, "no \\[annotations\\] entry 'TestFixture_P99'"),
+        ('[project]\nname = "DUT"\ntht_pad_auto_annotation_type = "TestFixture_P75"\n\n', 1.4, "1.4 mm is not smaller than the 1.4 mm pad"),
+    ],
+    ids=["no auto type", "auto type without plate A hole", "unknown auto type", "drill fills the pad"],
+)
+def test_pad_drill_errors_name_the_pin(tmp_path, project, pad_size, message) -> None:
+    config = sandwich_config(tmp_path, project=project)
+
+    with pytest.raises(gki.FixtureConfigError, match=message):
+        gki.pad_drills([pin(1, (0.0, 0.0))], (), config, 1.0, pad_size)
+
+
+@pytest.mark.parametrize(
+    ("annotations", "message"),
     [
         (None, "No such file"),
-        ("[plate]\n", "no \\[annotations\\] table"),
-        ('[annotations]\n"X" = [{ type = "None" }]\n', "three tables"),
-        ('[annotations]\n"X" = [{ type = "SimpleHole" }, { type = "None" }, { type = "None" }]\n', "three tables"),
-        (
-            '[annotations]\n"X" = [{ type = "SimpleHoles", diameter_mm = 2.7 }, { type = "None" }, { type = "None" }]\n',
-            "X.*unknown hole type 'SimpleHoles'",
-        ),
-        (
-            '[annotations]\n"X" = [{ type = "SimpleHole", diameter_mm = 0 }, { type = "None" }, { type = "None" }]\n',
-            "X.*diameter",
-        ),
-        ("[annotations\n", "fixture.toml"),
-        ('[annotations]\n"X" = 5\n', "three tables"),
+        ('[annotations]\n"X" = [{ type = "None" }]\n', "annotations"),
+        ('[annotations]\n"X" = [{ type = "SimpleHole" }, { type = "None" }, { type = "None" }]\n', "diameter_mm"),
+        ('[annotations]\n"X" = [{ type = "SimpleHoles", diameter_mm = 2.7 }, { type = "None" }, { type = "None" }]\n', "X: unknown hole type 'SimpleHoles'"),
+        ('[annotations]\n"X" = [{ type = "SimpleHole", diameter_mm = 0 }, { type = "None" }, { type = "None" }]\n', "X: hole diameter must be positive"),
+        ('[annotations]\n"X" = [{ diameter_mm = 2.7 }, { type = "None" }, { type = "None" }]\n', "X: hole entry without a type"),
+        ('[annotations\n', "fixture.toml"),
+        ('[annotations]\n"X" = 5\n', "fixture.toml"),
     ],
     ids=[
         "missing file",
-        "no table",
         "two plates short",
         "hole without diameter",
         "misspelled type",
         "zero diameter",
+        "entry without type",
         "invalid toml",
         "entry not a list of tables",
     ],
 )
-def test_unreadable_annotations_name_the_file(tmp_path, content, message) -> None:
+def test_unreadable_configs_name_the_file(tmp_path, annotations, message) -> None:
     path = tmp_path / "fixture.toml"
-    if content is not None:
-        path.write_text(content)
+    if annotations is not None:
+        path.write_text(sandwich_config_text(annotations))
 
-    with pytest.raises(AnnotationsError, match=message) as error:
-        load_annotations(str(path))
+    with pytest.raises(ConfigError, match=message) as error:
+        load_config(str(path))
     assert str(path) in str(error.value)
 
 
-def test_marker_holes_are_npth_pads_relative_to_the_grid_origin(fake_board, tmp_path) -> None:
-    fake_board([("TP1", "SIG_A")], grid_origin=(134.0, 86.0))
+def test_a_config_without_the_plate_tables_is_an_error(tmp_path) -> None:
+    path = tmp_path / "fixture.toml"
+    path.write_text('[project]\nname = "DUT"\n' + SANDWICH_ANNOTATIONS)
+
+    with pytest.raises(ConfigError, match="plate"):
+        load_config(str(path))
+
+
+def test_marker_holes_and_drills_are_written_relative_to_the_grid_origin(fake_board, tmp_path) -> None:
+    fake_board([("TP1", "SIG_A"), ("TP2", "SIG_B")], grid_origin=(134.0, 86.0))
     pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
     path = tmp_path / "dut.kicad_mod"
     holes = [
         gki.MarkerHole("TestFixture_AlignmentPin_5.0mm", (111.0, 63.0), 2.7),
-        gki.MarkerHole("TestFixture_P100", (156.0, 109.0), 1.7),
+        gki.MarkerHole("TestFixture_PlateAlignmentPin_5.0mm", (156.0, 109.0), 3.2),
     ]
 
-    gki.write_kicad_footprint(pins, "DUT", path, None, holes=holes)
+    gki.write_kicad_footprint(pins, "DUT", path, None, holes=holes, drills={1: 1.4, 2: 1.7})
 
-    pads = unnumbered_pads(parse_sexpr(path.read_text()))
-    assert [pad[2:4] for pad in pads] == [["np_thru_hole", "circle"]] * 2
-    assert [point(pad, "at") for pad in pads] == [(-23.0, -23.0), (22.0, 23.0)]
-    assert [child(pad, "drill") for pad in pads] == [["drill", "2.7"], ["drill", "1.7"]]
-    assert [child(pad, "size") for pad in pads] == [["size", "2.7", "2.7"], ["size", "1.7", "1.7"]]
-    assert {tuple(child(pad, "layers")) for pad in pads} == {("layers", "*.Cu", "*.Mask")}
+    footprint = parse_sexpr(path.read_text())
+    npth = unnumbered_pads(footprint)
+    assert [pad[2:4] for pad in npth] == [["np_thru_hole", "circle"]] * 2
+    assert [point(pad, "at") for pad in npth] == [(-23.0, -23.0), (22.0, 23.0)]
+    assert [child(pad, "drill") for pad in npth] == [["drill", "2.7"], ["drill", "3.2"]]
+    assert [child(pad, "size") for pad in npth] == [["size", "2.7", "2.7"], ["size", "3.2", "3.2"]]
+    assert {tuple(child(pad, "layers")) for pad in npth} == {("layers", "*.Cu", "*.Mask")}
+    numbered = [pad for pad in children(footprint, "pad") if pad[1]]
+    assert [child(pad, "drill") for pad in numbered] == [["drill", "1.4"], ["drill", "1.7"]]
 
 
-def test_main_without_a_config_drills_alignment_pin_markers(run_main, fake_board, tmp_path) -> None:
+def main_footprint(tmp_path: Path) -> tuple[list[SExpr], list[SExpr]]:
+    """The numbered and the unnumbered pads of the footprint main() wrote."""
+    pads = children(parse_sexpr((tmp_path / "dut.kicad_mod").read_text()), "pad")
+    return [pad for pad in pads if pad[1]], [pad for pad in pads if not pad[1]]
+
+
+def test_main_without_a_config_uses_pad_drill_and_drills_alignment_pin_markers(
+    run_main, fake_board, tmp_path
+) -> None:
     fake_board(MAIN_PADS, markers=HALMET_MARKERS)
 
-    assert run_main(str(tmp_path / "dut")) == 0
+    assert run_main(str(tmp_path / "dut"), "--pad-drill", "1.2") == 0
 
-    pads = unnumbered_pads(parse_sexpr((tmp_path / "dut.kicad_mod").read_text()))
-    assert [point(pad, "at") for pad in pads] == [
+    numbered, npth = main_footprint(tmp_path)
+    assert {tuple(child(pad, "drill")) for pad in numbered} == {("drill", "1.2")}
+    assert [point(pad, "at") for pad in npth] == [
         (111.0, 63.0),
         (156.0, 63.0),
         (111.0, 109.0),
         (156.0, 109.0),
     ]
-    assert {tuple(child(pad, "drill")) for pad in pads} == {("drill", "2.7")}
+    assert {tuple(child(pad, "drill")) for pad in npth} == {("drill", "2.7")}
 
 
-def test_main_sizes_marker_holes_from_the_fixture_config(run_main, fake_board, tmp_path) -> None:
-    fake_board(MAIN_PADS, markers=HALMET_MARKERS[:2])
-    config = tmp_path / "fixture.toml"
-    config.write_text(SANDWICH_ANNOTATIONS_TOML.replace("diameter_mm = 2.7 },\n    { type", "diameter_mm = 3.0 },\n    { type", 1))
-
-    assert run_main(str(tmp_path / "dut"), "--fixture-config", str(config)) == 0
-
-    pads = unnumbered_pads(parse_sexpr((tmp_path / "dut.kicad_mod").read_text()))
-    assert {tuple(child(pad, "drill")) for pad in pads} == {("drill", "3")}
-
-
-def test_main_stops_before_writing_on_a_marker_missing_from_the_config(
-    run_main, fake_board, tmp_path, capsys
+def test_main_with_a_config_drills_pads_from_it_and_keeps_pogo_marker_pads(
+    run_main, fake_board, tmp_path
 ) -> None:
-    fake_board(MAIN_PADS, markers=[("TestFixture_P75", (1.0, 1.0))])
-    config = tmp_path / "fixture.toml"
-    config.write_text(SANDWICH_ANNOTATIONS_TOML)
+    # make_pad puts pad i at (i, 2i); a P100 marker sits on the third pad.
+    fake_board(MAIN_PADS, markers=[*HALMET_MARKERS[:2], ("TestFixture_P100", (2.2, 4.0))])
+    config = write_sandwich_config(tmp_path)
+
+    args = (str(tmp_path / "dut"), "--fixture-config", str(config), "--pad-drill", "1.0", "--pad-size", "2.0")
+    assert run_main(*args) == 0
+
+    numbered, npth = main_footprint(tmp_path)
+    assert len(numbered) == len(MAIN_PADS)
+    drills = {point(pad, "at"): child(pad, "drill")[1] for pad in numbered}
+    assert drills[(2.0, 4.0)] == "1.7"
+    assert {d for at, d in drills.items() if at != (2.0, 4.0)} == {"1.4"}
+    assert [child(pad, "drill") for pad in npth] == [["drill", "2.7"]] * 2
+
+
+def test_main_stops_before_writing_on_a_config_error(run_main, fake_board, tmp_path, capsys) -> None:
+    fake_board(MAIN_PADS, markers=[("TestFixture_P50", (1.0, 1.0))])
+    config = write_sandwich_config(tmp_path)
 
     assert run_main(str(tmp_path / "dut"), "--fixture-config", str(config)) == 1
 
-    assert "TestFixture_P75" in capsys.readouterr().out
+    assert "TestFixture_P50" in capsys.readouterr().out
     assert not (tmp_path / "dut.csv").exists()
     assert not (tmp_path / "dut.kicad_mod").exists()
-
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def test_example_config_loads_through_the_shared_annotation_parser() -> None:
