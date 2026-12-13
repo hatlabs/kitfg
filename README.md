@@ -235,8 +235,17 @@ The generated `.kicad_mod` footprint includes:
 - **Exact positioning**: Pads placed at the precise locations of testable pads from your PCB
 - **Pin numbering**: Matches the symbol pin numbering for consistency
 - **Board outline**: PCB outline from Edge.Cuts layer replicated on F.Fab layer for visual reference
+- **Silkscreen**: the board's F.SilkS and B.SilkS (board graphics and text, footprint graphics and visible text) on the same layers, so a sandwich adapter shows the DUT's markings. Silkscreen that lies entirely off the board outline is dropped
+- **Origin**: every item is placed relative to the board's grid origin, unmirrored, like the pads
 
 This footprint represents the physical interface points on your DUT for test probe connections, complete with the actual PCB shape for proper placement visualization.
+
+#### Silkscreen exclusion and jig frame
+
+Two optional tables in the `--pin-rules` file shape the footprint for a sandwich adapter (see the commented examples in [`example_pin_rules.toml`](example_pin_rules.toml)):
+
+- `[[silkscreen.exclude]]` rectangles (`position` is the centre, `size` the width and height, in mm from the grid origin) drop every silkscreen item whose bounding box touches them. The tester board's file uses one to keep only the markings around its edge headers. The run prints how many items each layer lost, both off the board and through exclusion areas.
+- `[frame]` adds a jig frame: an Edge.Cuts rounded rectangle (`size`, `corner_radius`) centred on the footprint origin, unplated holes (`[[frame.hole]]`: `diameter`, `position`) and fiducials (`[[frame.fiducial]]`: `copper_diameter`, `mask_diameter`, `side`, `position`). Positions are footprint coordinates. For a footprint placed flipped on the adapter's back at 180°, a footprint point (x, y) lands at (−x, y) on the adapter, and a `back` fiducial ends up on its front copper.
 
 ### How It Works
 
