@@ -136,6 +136,20 @@ solder mask bridge."""
 CORNERS = ((-1, -1), (1, -1), (1, 1), (-1, 1))
 
 
+def npth_hole(position: tuple[float, float], diameter: float) -> list[SExpr]:
+    """An unnumbered unplated round hole."""
+    return node(
+        "pad",
+        "",
+        Symbol("np_thru_hole"),
+        Symbol("circle"),
+        xy("at", *position),
+        node("size", diameter, diameter),
+        node("drill", diameter),
+        node("layers", "*.Cu", "*.Mask"),
+    )
+
+
 def frame_items(frame: Frame) -> list[list[SExpr]]:
     """The frame's Edge.Cuts outline, holes and fiducials, centred on the origin."""
     half_width, half_height = frame.size[0] / 2, frame.size[1] / 2
@@ -170,19 +184,7 @@ def frame_items(frame: Frame) -> list[list[SExpr]]:
                 )
             )
 
-    for hole in frame.holes:
-        items.append(
-            node(
-                "pad",
-                "",
-                Symbol("np_thru_hole"),
-                Symbol("circle"),
-                xy("at", *hole.position),
-                node("size", hole.diameter, hole.diameter),
-                node("drill", hole.diameter),
-                node("layers", "*.Cu", "*.Mask"),
-            )
-        )
+    items.extend(npth_hole(hole.position, hole.diameter) for hole in frame.holes)
     for fiducial in frame.fiducials:
         copper = fiducial.copper_diameter
         mask_margin = (fiducial.mask_diameter - copper) / 2

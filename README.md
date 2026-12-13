@@ -237,6 +237,7 @@ The generated `.kicad_mod` footprint includes:
 - **Board outline**: PCB outline from Edge.Cuts layer replicated on F.Fab layer for visual reference
 - **Silkscreen**: the board's F.SilkS and B.SilkS (board graphics and text, footprint graphics and visible text) on the same layers, so a sandwich adapter shows the DUT's markings. Silkscreen that lies entirely off the board outline is dropped
 - **Origin**: every item is placed relative to the board's grid origin, unmirrored, like the pads
+- **Marker holes**: unplated holes at the board's `TestFixture_` markers (see [Marker holes](#marker-holes))
 
 This footprint represents the physical interface points on your DUT for test probe connections, complete with the actual PCB shape for proper placement visualization.
 
@@ -246,6 +247,22 @@ Two optional tables in the `--pin-rules` file shape the footprint for a sandwich
 
 - `[[silkscreen.exclude]]` rectangles (`position` is the centre, `size` the width and height, in mm from the grid origin) drop every silkscreen item whose bounding box touches them. The tester board's file uses one to keep only the markings around its edge headers. The run prints how many items each layer lost, both off the board and through exclusion areas.
 - `[frame]` adds a jig frame: an Edge.Cuts rounded rectangle (`size`, `corner_radius`) centred on the footprint origin, unplated holes (`[[frame.hole]]`: `diameter`, `position`) and fiducials (`[[frame.fiducial]]`: `copper_diameter`, `mask_diameter`, `side`, `position`). Positions are footprint coordinates. For a footprint placed flipped on the adapter's back at 180°, a footprint point (x, y) lands at (−x, y) on the adapter, and a `back` fiducial ends up on its front copper.
+
+#### Marker holes
+
+On a sandwich adapter the adapter board is fixture plate 1, so `--fixture-config FILE` gives each `TestFixture_` marker on the DUT board an unplated hole sized by the first (plate 1) entry of its `[annotations]` table, at the marker's position relative to the grid origin. A `CounterboreHole` gives its through hole (`diameter_mm`), and a `None` entry gives no hole; any other type, or a `diameter_mm` that is not positive, stops the run. Only `[annotations]` is read, so a sandwich config needs no other table. A marker on the board without an entry stops the run before any file is written.
+
+```toml
+[annotations]
+"TestFixture_AlignmentPin_5.0mm" = [
+    { type = "SimpleHole", diameter_mm = 2.7 },
+    { type = "SimpleHole", diameter_mm = 2.7 },
+    { type = "None" },
+]
+"TestFixture_PressurePin_3.0mm" = [{ type = "None" }, { type = "None" }, { type = "SimpleHole", diameter_mm = 3.2 }]
+```
+
+A pad within 1 mm of a pogo pin marker (`TestFixture_P75`) or `TestFixture_NoPin` is left out of the symbol and the footprint, so a sandwich config gives these markers `None` on plate 1, or a hole lands where there is no pin. Without `--fixture-config`, each `TestFixture_AlignmentPin_*` marker gets a 2.7 mm hole (M2.5 clearance) and other markers none. Plate alignment pins and tester board pillars are placed from the fixture config, not from markers, so they add no holes; on a HALSPA adapter the pillar holes come from the HALSPA footprint's `[frame]`.
 
 ### How It Works
 

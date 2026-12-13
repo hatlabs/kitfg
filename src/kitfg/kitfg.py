@@ -35,6 +35,14 @@ def get_annotation_footprints(board: kipy.board.Board) -> list[kbt.FootprintInst
     return annotations
 
 
+def get_marker_positions_mm(board: kipy.board.Board) -> list[tuple[str, tuple[float, float]]]:
+    """Each TestFixture_ marker's footprint name and board position in mm."""
+    return [
+        (fp.definition.id.name, (fp.position.x / 1e6, fp.position.y / 1e6))
+        for fp in get_annotation_footprints(board)
+    ]
+
+
 def get_test_point_smd_pads(board: kipy.board.Board) -> list[kbt.Pad]:
     """
     Get all test point SMD pads located on the bottom side of the board.

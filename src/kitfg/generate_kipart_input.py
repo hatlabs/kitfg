@@ -3,7 +3,7 @@ import ast
 import pathlib
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Dict, List, Set, Tuple
 
@@ -15,6 +15,7 @@ from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 
 import kitfg.kicad_mod as km
 import kitfg.kitfg as kf
+from kitfg.config import Annotation, AnnotationsError, load_annotations
 from kitfg.pin_rules import (
     BUILTIN_PIN_RULES,
     NO_NET,
@@ -45,6 +46,51 @@ LABEL_OFFSET_MM = 3.0
 LABEL_SIZE_MM = (1.0, 1.0)
 LABEL_THICKNESS_MM = 0.15
 FAB_OUTLINE_WIDTH_MM = 0.1
+ALIGNMENT_PIN_PREFIX = "TestFixture_AlignmentPin_"
+DEFAULT_ALIGNMENT_HOLE_MM = 2.7
+"""Without a fixture config, an alignment pin marker gets an M2.5 clearance
+hole, the screw hole of the PCB-based fixture stack."""
+
+
+class MarkerHoleError(Exception):
+    """Markers on the board that the fixture config's [annotations] table lacks."""
+
+
+@dataclass(frozen=True)
+class MarkerHole:
+    marker: str
+    position: tuple[float, float]
+    """Board position in mm."""
+    diameter: float
+
+
+def marker_holes(
+    markers: Sequence[tuple[str, tuple[float, float]]],
+    annotations: Mapping[str, Annotation] | None,
+) -> list[MarkerHole]:
+    """The unplated hole each TestFixture_ marker puts in the sandwich board.
+
+    The sandwich board is plate 1, so a marker's hole is the plate-1 entry of
+    its [annotations] table; a counterbore gives its through hole, and no hole
+    type gives no hole. Without a table, only alignment pin markers get holes.
+    """
+    if annotations is None:
+        return [
+            MarkerHole(name, position, DEFAULT_ALIGNMENT_HOLE_MM)
+            for name, position in markers
+            if name.startswith(ALIGNMENT_PIN_PREFIX)
+        ]
+    missing = sorted({name for name, _ in markers if name not in annotations})
+    if missing:
+        raise MarkerHoleError(
+            "markers on the board with no [annotations] entry: " + ", ".join(missing)
+        )
+    holes = []
+    for name, position in markers:
+        plate_1 = annotations[name].A
+        if plate_1 is not None:
+            holes.append(MarkerHole(name, position, plate_1.diameter_mm))
+    return holes
 
 
 class UnitAssignmentError(Exception):
@@ -103,6 +149,14 @@ def parse_args() -> argparse.Namespace:
         "power_in pin per net. Hidden power_in pins join the global net of the same name, "
         "so use this only for parts whose rails are meant to join the adapter's "
         "same-named nets; leave it off for DUT parts",
+    )
+    parser.add_argument(
+        "--fixture-config",
+        metavar="FILE",
+        help="kitfg fixture config TOML; each TestFixture_ marker on the board gets "
+        "an unplated hole sized by the plate-1 entry of its [annotations] table "
+        "(only that table is read). Without it, TestFixture_AlignmentPin_ markers "
+        f"get {DEFAULT_ALIGNMENT_HOLE_MM} mm holes and other markers none",
     )
     parser.add_argument(
         "--single-unit",
@@ -560,12 +614,14 @@ def write_kicad_footprint(
     pad_size: float = 1.6,
     exclusions: Sequence[ExclusionArea] = (),
     frame: Frame | None = None,
+    holes: Sequence[MarkerHole] = (),
 ):
     """Write the footprint: THT pads, the board outline on F.Fab and the silkscreen.
 
     Everything is placed relative to the board's grid origin, without mirroring.
-    Silkscreen items touching an exclusion area are left out. A frame adds an
-    Edge.Cuts outline, holes and fiducials, in footprint coordinates.
+    Silkscreen items touching an exclusion area are left out. Each marker hole is an
+    unplated hole. A frame adds an Edge.Cuts outline, holes and
+    fiducials, in footprint coordinates.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -651,6 +707,12 @@ def write_kicad_footprint(
             )
         )
 
+    for hole in holes:
+        x, y = hole.position
+        items.append(km.npth_hole((x - origin_x, y - origin_y), hole.diameter))
+    counts = Counter(f"{hole.marker} {hole.diameter:g} mm" for hole in holes)
+    print(f"  Marker holes: {', '.join(f'{n} x {k}' for k, n in counts.items()) or 'none'}")
+
     if frame is not None:
         items.extend(km.frame_items(frame))
 
@@ -683,6 +745,13 @@ def main():
     try:
         rules = load_pin_rules(args.pin_rules) if args.pin_rules else BUILTIN_PIN_RULES
     except PinRulesError as e:
+        print(f"Error: {e}")
+        return 1
+    try:
+        annotations = (
+            load_annotations(args.fixture_config) if args.fixture_config else None
+        )
+    except AnnotationsError as e:
         print(f"Error: {e}")
         return 1
 
@@ -721,7 +790,8 @@ def main():
         pins, sheet_mapping, _ = extract_pcb_pins(
             board, rules, selection, args.single_unit
         )
-    except (UnitAssignmentError, SheetNamesError) as e:
+        holes = marker_holes(kf.get_marker_positions_mm(board), annotations)
+    except (UnitAssignmentError, SheetNamesError, MarkerHoleError) as e:
         print(f"Error: {e}")
         return 1
 
@@ -768,6 +838,7 @@ def main():
             args.pad_size,
             rules.silkscreen_exclusions,
             rules.frame,
+            holes,
         )
 
         print("\nFiles created!")
