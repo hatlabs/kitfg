@@ -5,6 +5,7 @@ written by `kicad_board_writer.py`, run with KiCad's bundled Python, because
 pcbnew is not importable from kitfg's environment.
 """
 
+import argparse
 import json
 import os
 import re
@@ -37,6 +38,29 @@ LABEL_SIZE_MM = 2.0
 LABEL_THICKNESS_MM = 0.4
 
 Node = list[Union[str, "Node"]]
+
+
+KICAD_CLI_CANDIDATES = (Path("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"),)
+KICAD_PYTHON_CANDIDATES = (
+    Path(
+        "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework"
+        "/Versions/Current/bin/python3"
+    ),
+    Path("/usr/bin/python3"),
+)
+WRITER = Path(__file__).with_name("kicad_board_writer.py")
+WRITER_ERROR_PREFIX = "kicad_board_writer error: "
+
+_BOARD_ITEMS = {
+    "footprint": "footprints",
+    "segment": "tracks",
+    "arc": "tracks",
+    "via": "vias",
+    "zone": "zones",
+    "dimension": "dimensions",
+    "group": "groups",
+}
+"""Top-level board items that mean the board has work on it; gr_* are drawings."""
 
 
 class InitSandwichError(Exception):
@@ -402,3 +426,150 @@ def export_netlist(kicad_cli: Path, schematic: Path) -> str:
             detail = "\n".join((result.stderr + result.stdout).strip().splitlines()[-5:])
             raise InitSandwichError(f"kicad-cli failed to export the netlist of {schematic}: {detail}")
         return out.read_text(encoding="utf-8")
+
+
+def board_contents(board: Path) -> dict[str, int]:
+    """Count the footprints, drawings, tracks and other items at the board's top level."""
+    if not board.exists():
+        return {}
+    try:
+        text = board.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise InitSandwichError(f"{board}: cannot read board file: {e}") from e
+    counts: dict[str, int] = {}
+    depth = 0
+    for match in _TOKEN.finditer(text):
+        head, close = match.group(1), match.group(2)
+        if close is not None:
+            depth -= 1
+        elif head is not None:
+            depth += 1
+            if depth == 2:
+                kind = "drawings" if head.startswith("gr_") else _BOARD_ITEMS.get(head)
+                if kind is not None:
+                    counts[kind] = counts.get(kind, 0) + 1
+    return counts
+
+
+def _describe_contents(counts: dict[str, int]) -> str:
+    return ", ".join(
+        f"{n} {kind if n != 1 else kind.rstrip('s')}" for kind, n in counts.items()
+    )
+
+
+def _project_file(project: Path) -> Path:
+    if project.is_dir():
+        found = sorted(project.glob("*.kicad_pro"))
+        if len(found) != 1:
+            raise InitSandwichError(
+                f"{project}: expected one .kicad_pro file, found {len(found)} .kicad_pro files"
+            )
+        return found[0]
+    if project.suffix != ".kicad_pro" or not project.is_file():
+        raise InitSandwichError(f"{project}: not a .kicad_pro file or a directory holding one")
+    return project
+
+
+def _run_writer(python: Path, spec: dict[str, Any], board: Path) -> None:
+    # Written next to the target so the final rename stays on one file system.
+    with tempfile.TemporaryDirectory(prefix=".kitfg-init-sandwich-", dir=board.parent) as tmp:
+        spec_file = Path(tmp) / "spec.json"
+        spec_file.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+        out = Path(tmp) / board.name
+        result = subprocess.run(
+            [str(python), str(WRITER), str(spec_file), str(out)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            # pcbnew prints wx assertions and debug lines when imported headless.
+            lines = (result.stderr + result.stdout).strip().splitlines()
+            errors = [
+                line.removeprefix(WRITER_ERROR_PREFIX)
+                for line in lines
+                if line.startswith(WRITER_ERROR_PREFIX)
+            ]
+            detail = "; ".join(errors) or "\n".join(lines[-5:])
+            raise InitSandwichError(f"board writer ({python}) failed: {detail}")
+        if not out.is_file():
+            raise InitSandwichError(f"board writer ({python}) wrote no board")
+        os.replace(out, board)
+
+
+def init_sandwich(
+    project: Path,
+    halspa: str | None = None,
+    dut: str | None = None,
+    label: str | None = None,
+    kicad_python: str | None = None,
+    kicad_cli: Path | None = None,
+    config_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    """Write the sandwich board of `project` and return its path."""
+    project_file = _project_file(project)
+    project_dir = project_file.parent
+    schematic = project_file.with_suffix(".kicad_sch")
+    board = project_file.with_suffix(".kicad_pcb")
+    if not schematic.is_file():
+        raise InitSandwichError(f"{schematic}: schematic not found")
+
+    contents = board_contents(board)
+    if contents:
+        raise InitSandwichError(
+            f"{board} already holds {_describe_contents(contents)}; nothing written"
+        )
+
+    python = find_tool(
+        kicad_python, None, KICAD_PYTHON_CANDIDATES, "KiCad's Python", "--kicad-python"
+    )
+    cli = kicad_cli or find_tool(None, "kicad-cli", KICAD_CLI_CANDIDATES, "kicad-cli", None)
+    halspa_comp, dut_comp = select_components(
+        parse_netlist(export_netlist(cli, schematic)), halspa, dut
+    )
+    spec = build_spec(
+        halspa_comp,
+        dut_comp,
+        project_dir,
+        config_dir or kicad_config_dir(env),
+        env,
+        label,
+    )
+    _run_writer(python, spec, board)
+    return board
+
+
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Create a HALSPA sandwich board holding the HALSPA footprint "
+        "(back side, 180°) and the DUT footprint (front side) at the grid origin, "
+        "linked to their schematic symbols. Run Update PCB from Schematic afterwards."
+    )
+    parser.add_argument(
+        "project",
+        type=Path,
+        help="the sandwich's .kicad_pro, or a directory holding exactly one",
+    )
+    parser.add_argument("--halspa", metavar="REF", help="reference of the HALSPA symbol")
+    parser.add_argument("--dut", metavar="REF", help="reference of the DUT symbol")
+    parser.add_argument("--label", help="silkscreen label text replacing the default")
+    parser.add_argument(
+        "--kicad-python",
+        metavar="PATH",
+        help="Python interpreter that can import pcbnew (default: KiCad's bundled one)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        board = init_sandwich(
+            args.project, args.halspa, args.dut, args.label, args.kicad_python
+        )
+    except InitSandwichError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    print(f"Wrote {board}")
+    print("Next: open it in KiCad and run Update PCB from Schematic to add nets and the other footprints.")
+    return 0

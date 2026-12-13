@@ -4,13 +4,17 @@ from pathlib import Path
 import pytest
 
 from kitfg.init_sandwich import (
+    KICAD_PYTHON_CANDIDATES,
     Component,
     InitSandwichError,
+    board_contents,
     build_spec,
     export_netlist,
     find_tool,
     footprint_path,
+    init_sandwich,
     label_text,
+    main,
     parse_lib_table,
     parse_netlist,
     resolve_library,
@@ -517,3 +521,265 @@ def test_export_netlist_failure_passes_error_through(tmp_path: Path) -> None:
 
     with pytest.raises(InitSandwichError, match="Failed to load schematic"):
         export_netlist(cli, tmp_path / "x.kicad_sch")
+
+
+# --- existing board ---
+
+EMPTY_BOARD = (
+    "(kicad_pcb\n"
+    "\t(version 20260206)\n"
+    '\t(generator "pcbnew")\n'
+    '\t(paper "A4")\n'
+    '\t(layers\n\t\t(0 "F.Cu" signal)\n\t\t(2 "B.Cu" signal)\n\t)\n'
+    "\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t)\n"
+    '\t(net 0 "")\n'
+    "\t(embedded_fonts no)\n"
+    ")\n"
+)
+
+FOOTPRINT = (
+    '\t(footprint "Lib:Part"\n'
+    '\t\t(layer "F.Cu")\n'
+    '\t\t(fp_line\n\t\t\t(start 0 0)\n\t\t\t(end 1 1)\n\t\t)\n'
+    '\t\t(fp_text user "x"\n\t\t\t(at 0 0)\n\t\t)\n'
+    "\t)\n"
+)
+GR_LINE = '\t(gr_line\n\t\t(start 0 0)\n\t\t(end 10 0)\n\t\t(layer "Edge.Cuts")\n\t)\n'
+GR_TEXT = '\t(gr_text "Title"\n\t\t(at 0 0 0)\n\t\t(layer "F.SilkS")\n\t)\n'
+SEGMENT = '\t(segment\n\t\t(start 0 0)\n\t\t(end 1 0)\n\t\t(width 0.2)\n\t)\n'
+
+
+def board_with(*items: str) -> str:
+    return EMPTY_BOARD.replace("\t(embedded_fonts no)\n", "".join(items) + "\t(embedded_fonts no)\n")
+
+
+def test_board_contents_of_missing_file_is_empty(tmp_path: Path) -> None:
+    assert board_contents(tmp_path / "none.kicad_pcb") == {}
+
+
+def test_board_contents_of_empty_board_is_empty(tmp_path: Path) -> None:
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text(EMPTY_BOARD, encoding="utf-8")
+
+    assert board_contents(board) == {}
+
+
+def test_board_contents_counts_footprints_drawings_and_tracks(tmp_path: Path) -> None:
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text(board_with(FOOTPRINT, FOOTPRINT, GR_LINE, GR_TEXT, SEGMENT), encoding="utf-8")
+
+    assert board_contents(board) == {"footprints": 2, "drawings": 2, "tracks": 1}
+
+
+def test_init_sandwich_refuses_board_with_work_on_it(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+    board = project / "sandwich.kicad_pcb"
+    board.write_text(board_with(FOOTPRINT, GR_LINE), encoding="utf-8")
+    before = board.read_text(encoding="utf-8")
+
+    with pytest.raises(InitSandwichError, match=r"1 footprint.*1 drawing"):
+        run_init(tmp_path, project)
+
+    assert board.read_text(encoding="utf-8") == before
+
+
+# --- whole command, with stand-in tools ---
+
+
+def sandwich_project(tmp_path: Path) -> Path:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "sandwich.kicad_pro").write_text("{}\n", encoding="utf-8")
+    (project / "sandwich.kicad_sch").write_text("(kicad_sch)\n", encoding="utf-8")
+    (tmp_path / "netlist.net").write_text(netlist(HALSPA, HALMET), encoding="utf-8")
+    library_config(tmp_path)
+    return project
+
+
+def stand_in_cli(tmp_path: Path) -> Path:
+    return fake_tool(tmp_path / "kicad-cli", f'cp "{tmp_path / "netlist.net"}" "$5"\n')
+
+
+def stand_in_python(tmp_path: Path, body: str) -> Path:
+    # Called as: python WRITER SPEC OUT
+    return fake_tool(tmp_path / "python3", body)
+
+
+def run_init(tmp_path: Path, project: Path, python: Path | None = None, **options: str) -> Path:
+    python = python or stand_in_python(tmp_path, 'cp "$2" "$3"\n')
+    return init_sandwich(
+        project,
+        kicad_python=str(python),
+        kicad_cli=stand_in_cli(tmp_path),
+        config_dir=tmp_path / "config",
+        env={"HL_KICAD_DIR": str(tmp_path / "kicad")},
+        **options,
+    )
+
+
+def test_init_sandwich_writes_board_next_to_project(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+
+    board = run_init(tmp_path, project / "sandwich.kicad_pro", label="Custom")
+
+    assert board == project / "sandwich.kicad_pcb"
+    spec = json.loads(board.read_text(encoding="utf-8"))  # the stand-in writer copies the spec
+    assert [f["ref"] for f in spec["footprints"]] == ["U1", "U2"]
+    assert spec["label"]["text"] == "Custom"
+    assert sorted(p.name for p in project.iterdir()) == [
+        "sandwich.kicad_pcb",
+        "sandwich.kicad_pro",
+        "sandwich.kicad_sch",
+    ]
+
+
+def test_init_sandwich_accepts_directory_and_empty_board(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+    (project / "sandwich.kicad_pcb").write_text(EMPTY_BOARD, encoding="utf-8")
+
+    board = run_init(tmp_path, project, dut="U2", halspa="U1")
+
+    assert json.loads(board.read_text(encoding="utf-8"))["copper_layers"] == 4
+
+
+def test_init_sandwich_directory_needs_exactly_one_project(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+    (project / "other.kicad_pro").write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(InitSandwichError, match=r"2 \.kicad_pro files"):
+        run_init(tmp_path, project)
+
+
+def test_init_sandwich_needs_schematic(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+    (project / "sandwich.kicad_sch").unlink()
+
+    with pytest.raises(InitSandwichError, match=r"sandwich\.kicad_sch"):
+        run_init(tmp_path, project)
+
+
+def test_init_sandwich_failing_writer_leaves_no_board(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+    python = stand_in_python(
+        tmp_path,
+        'echo "wx noise" >&2\necho "kicad_board_writer error: RuntimeError: boom" >&2\n'
+        'echo partial > "$3"\nexit 1\n',
+    )
+
+    with pytest.raises(InitSandwichError, match="RuntimeError: boom") as err:
+        run_init(tmp_path, project, python=python)
+
+    assert "wx noise" not in str(err.value)
+    assert sorted(p.name for p in project.iterdir()) == ["sandwich.kicad_pro", "sandwich.kicad_sch"]
+
+
+def test_init_sandwich_writer_without_output_is_an_error(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+
+    with pytest.raises(InitSandwichError, match="no board"):
+        run_init(tmp_path, project, python=stand_in_python(tmp_path, "exit 0\n"))
+
+    assert not (project / "sandwich.kicad_pcb").exists()
+
+
+def test_init_sandwich_without_kicad_python_names_override(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+
+    with pytest.raises(InitSandwichError, match="--kicad-python"):
+        run_init(tmp_path, project, python=tmp_path / "no-python")
+
+
+def test_main_reports_error_and_returns_nonzero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([str(tmp_path / "missing.kicad_pro")]) == 1
+
+    assert "missing.kicad_pro" in capsys.readouterr().err
+
+
+# --- integration with KiCad's Python ---
+
+REPO = Path(__file__).resolve().parent.parent
+WRITER = REPO / "src" / "kitfg" / "kicad_board_writer.py"
+
+INSPECT = """
+import json, sys, pcbnew
+b = pcbnew.LoadBoard(sys.argv[1])
+out = {"copper_layers": b.GetCopperLayerCount(),
+       "origin": [pcbnew.ToMM(b.GetDesignSettings().GetGridOrigin().x),
+                  pcbnew.ToMM(b.GetDesignSettings().GetGridOrigin().y)],
+       "footprints": [], "texts": []}
+for f in b.GetFootprints():
+    p = f.GetPosition()
+    out["footprints"].append({"ref": f.GetReference(), "value": f.GetValue(),
+        "fpid": f.GetFPIDAsString(), "layer": pcbnew.LayerName(f.GetLayer()),
+        "orientation": f.GetOrientationDegrees(), "at": [pcbnew.ToMM(p.x), pcbnew.ToMM(p.y)],
+        "path": f.GetPath().AsString(), "sheetname": f.GetSheetname(),
+        "sheetfile": f.GetSheetfile()})
+for d in b.GetDrawings():
+    if d.GetClass() == "PCB_TEXT":
+        p = d.GetPosition()
+        out["texts"].append({"text": d.GetText(), "layer": pcbnew.LayerName(d.GetLayer()),
+            "at": [pcbnew.ToMM(p.x), pcbnew.ToMM(p.y)], "size": pcbnew.ToMM(d.GetTextHeight())})
+print("INSPECT" + json.dumps(out))
+"""
+
+
+def kicad_python() -> Path | None:
+    try:
+        return find_tool(None, None, KICAD_PYTHON_CANDIDATES, "KiCad's Python", "--kicad-python")
+    except InitSandwichError:
+        return None
+
+
+@pytest.mark.skipif(kicad_python() is None, reason="KiCad's Python is not installed")
+def test_writer_places_footprints_with_kicad_python(tmp_path: Path) -> None:
+    import subprocess
+
+    python = kicad_python()
+    assert python is not None
+    library = REPO / "TestFixture.pretty"
+    footprint = {
+        "library": "TestFixture",
+        "library_dir": str(library),
+        "sheetname": "/",
+        "sheetfile": "s.kicad_sch",
+    }
+    spec = {
+        "copper_layers": 4,
+        "paper": "A3",
+        "origin_mm": [210.0, 148.5],
+        "footprints": [
+            {**footprint, "ref": "U1", "value": "HALSPA_v0.5.0", "name": "TestFixture_P100",
+             "path": f"/{HALSPA_UUIDS[0]}", "back": True, "orientation_deg": 180.0},
+            {**footprint, "ref": "U2", "value": "HALMET_v2.0.0", "name": "TestFixture_P75",
+             "path": f"{SUB_SHEET}{HALMET_UUID}", "back": False, "orientation_deg": 0.0},
+        ],
+        "label": {"text": "HALMET v2.0.0 · HALSPA v0.5.0", "offset_mm": [0.0, 95.0],
+                  "size_mm": 2.0, "thickness_mm": 0.4},
+    }
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps(spec), encoding="utf-8")
+    board = tmp_path / "b.kicad_pcb"
+
+    subprocess.run([str(python), str(WRITER), str(spec_file), str(board)], check=True, capture_output=True)
+    (tmp_path / "inspect.py").write_text(INSPECT, encoding="utf-8")
+    result = subprocess.run(
+        [str(python), str(tmp_path / "inspect.py"), str(board)], check=True, capture_output=True, text=True
+    )
+    found = json.loads(result.stdout.split("INSPECT", 1)[1])
+
+    assert '(paper "A3")' in board.read_text(encoding="utf-8")
+    assert found["copper_layers"] == 4
+    assert found["origin"] == [210.0, 148.5]
+    assert sorted(found["footprints"], key=lambda f: f["ref"]) == [
+        {"ref": "U1", "value": "HALSPA_v0.5.0", "fpid": "TestFixture:TestFixture_P100",
+         "layer": "B.Cu", "orientation": 180.0, "at": [210.0, 148.5],
+         "path": f"/{HALSPA_UUIDS[0]}", "sheetname": "/", "sheetfile": "s.kicad_sch"},
+        {"ref": "U2", "value": "HALMET_v2.0.0", "fpid": "TestFixture:TestFixture_P75",
+         "layer": "F.Cu", "orientation": 0.0, "at": [210.0, 148.5],
+         "path": f"{SUB_SHEET}{HALMET_UUID}", "sheetname": "/", "sheetfile": "s.kicad_sch"},
+    ]
+    assert found["texts"] == [
+        {"text": "HALMET v2.0.0 · HALSPA v0.5.0", "layer": "F.Silkscreen", "at": [210.0, 243.5], "size": 2.0}
+    ]

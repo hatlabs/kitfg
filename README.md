@@ -241,3 +241,27 @@ This footprint represents the physical interface points on your DUT for test pro
 ### How It Works
 
 The tool extracts all testable pads from your PCB, groups them by hierarchical sheet path, and creates both a structured symbol representation and a matching physical footprint. It uses the same pad extraction logic as the test fixture generator, ensuring complete consistency between your test fixtures, schematic symbols, and physical footprints.
+
+## Starting a HALSPA Sandwich Board
+
+`init-sandwich` creates the `.kicad_pcb` of a HALSPA sandwich project from its schematic. The new board holds two footprints at the grid origin, each linked to its schematic symbol: HALSPA on the back side, rotated 180°, so that it mates with the HALSPA board from below, and the DUT on the front side. It also gets 4 copper layers, A3 paper with the grid origin at the page centre, and one front silkscreen label 95 mm below the origin, such as `HALMET v2.0.0 · HALSPA v0.5.0`.
+
+### Prerequisites
+
+- KiCad installed. The command runs `kicad-cli` to read the schematic, and writes the board with KiCad's bundled Python, which has `pcbnew`. On macOS both are found inside `/Applications/KiCad/KiCad.app`; on Linux `kicad-cli` must be on `PATH` and `/usr/bin/python3` must be able to `import pcbnew`.
+- The footprint libraries of both symbols in the project's `fp-lib-table` or in KiCad's global one. `${VAR}` in a library path is taken from the environment, then from KiCad's Configure Paths settings.
+- No board yet, or an empty one. A board holding footprints, drawings or tracks is never overwritten.
+
+### Usage
+
+```shell
+init-sandwich path/to/MyDUT-HALSPA-sandwich.kicad_pro   # or the directory holding it
+```
+
+The HALSPA symbol is the one whose footprint name starts with `halspa`; the DUT is the other symbol with the most pins, so solder jumpers and mounting holes are never picked. The command stops without writing anything when either choice is missing or ambiguous, and lists the components it found.
+
+- `--halspa REF`, `--dut REF`: choose the symbols by reference instead
+- `--label TEXT`: replace the silkscreen label
+- `--kicad-python PATH`: the Python interpreter that can import `pcbnew`, when KiCad is not at its standard location
+
+Then open the board in KiCad and run Tools → Update PCB from Schematic. It keeps both footprints where they are and adds the nets and the remaining footprints (solder jumpers, mounting holes, logo).
