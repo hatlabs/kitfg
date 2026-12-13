@@ -385,6 +385,15 @@ def test_resolve_library_unset_variable_names_it(tmp_path: Path) -> None:
         resolve_library("HL_Board", tmp_path, config, env={})
 
 
+def test_resolve_library_unset_variable_says_to_export_builtin_ones(tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "fp-lib-table").write_text(GLOBAL_TABLE, encoding="utf-8")
+
+    with pytest.raises(InitSandwichError, match=r"KICAD10_FOOTPRINT_DIR.*built-in.*export"):
+        resolve_library("Jumper", tmp_path, config, env={})
+
+
 def test_resolve_library_missing_directory_is_an_error(tmp_path: Path) -> None:
     config = tmp_path / "config"
     config.mkdir()

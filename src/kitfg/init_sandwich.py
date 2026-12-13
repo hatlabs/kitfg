@@ -330,7 +330,8 @@ def resolve_library(
     if unset:
         raise InitSandwichError(
             f"footprint library {name} ({uri}): variable {', '.join(unset)} is not set "
-            "in the environment or in KiCad's kicad_common.json"
+            "in the environment or in KiCad's kicad_common.json; KiCad's built-in path "
+            "variables, such as KICAD10_3RD_PARTY, must be exported in the environment"
         )
     path = Path(_VARIABLE.sub(lambda m: variables[m.group(1)], uri))
     if not path.is_dir():
