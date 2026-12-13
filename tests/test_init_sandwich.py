@@ -881,38 +881,37 @@ print("INSPECT" + json.dumps(out))
 
 
 def kicad_python() -> Path | None:
-    try:
-        return find_tool(None, None, KICAD_PYTHON_CANDIDATES, "KiCad's Python", "--kicad-python")
-    except InitSandwichError:
-        return None
+    """The first candidate interpreter that can import pcbnew."""
+    for candidate in KICAD_PYTHON_CANDIDATES:
+        try:
+            result = subprocess.run(
+                [str(candidate), "-c", "import pcbnew"], capture_output=True
+            )
+        except OSError:
+            continue
+        if result.returncode == 0:
+            return candidate
+    return None
 
 
 @pytest.mark.skipif(kicad_python() is None, reason="KiCad's Python is not installed")
 def test_writer_places_footprints_with_kicad_python(tmp_path: Path) -> None:
-    import subprocess
-
     python = kicad_python()
     assert python is not None
-    library = REPO / "TestFixture.pretty"
-    footprint = {
-        "library": "TestFixture",
-        "library_dir": str(library),
-        "sheetname": "/",
-        "sheetfile": "s.kicad_sch",
-    }
-    spec = {
-        "copper_layers": 4,
-        "paper": "A3",
-        "origin_mm": [210.0, 148.5],
-        "footprints": [
-            {**footprint, "ref": "U1", "value": "HALSPA_v0.5.0", "name": "TestFixture_P100",
-             "path": f"/{HALSPA_UUIDS[0]}", "back": True, "orientation_deg": 180.0},
-            {**footprint, "ref": "U2", "value": "HALMET_v2.0.0", "name": "TestFixture_P75",
-             "path": f"{SUB_SHEET}{HALMET_UUID}", "back": False, "orientation_deg": 0.0},
-        ],
-        "label": {"text": "HALMET v2.0.0 · HALSPA v0.5.0", "offset_mm": [0.0, 95.0],
-                  "size_mm": 2.0, "thickness_mm": 0.4},
-    }
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "fp-lib-table").write_text(
+        '(fp_lib_table\n\t(lib (name "TestFixture") (type "KiCad") '
+        f'(uri "{REPO / "TestFixture.pretty"}") (options "") (descr ""))\n)\n',
+        encoding="utf-8",
+    )
+    comps = components(
+        comp_block("U1", "HALSPA_v0.5.0", "TestFixture:TestFixture_P100", HALSPA_UUIDS, 300,
+                   sheetfile="s.kicad_sch"),
+        comp_block("U2", "HALMET_v2.0.0", "TestFixture:TestFixture_P75", (HALMET_UUID,), 109,
+                   "/ADC/", SUB_SHEET, "s.kicad_sch"),
+    )
+    spec = build_spec(by_ref(comps, "U1"), by_ref(comps, "U2"), tmp_path, config, env={})
     spec_file = tmp_path / "spec.json"
     spec_file.write_text(json.dumps(spec), encoding="utf-8")
     board = tmp_path / "b.kicad_pcb"
@@ -933,8 +932,8 @@ def test_writer_places_footprints_with_kicad_python(tmp_path: Path) -> None:
          "path": f"/{HALSPA_UUIDS[0]}", "sheetname": "/", "sheetfile": "s.kicad_sch"},
         {"ref": "U2", "value": "HALMET_v2.0.0", "fpid": "TestFixture:TestFixture_P75",
          "layer": "F.Cu", "orientation": 0.0, "at": [210.0, 148.5],
-         "path": f"{SUB_SHEET}{HALMET_UUID}", "sheetname": "/", "sheetfile": "s.kicad_sch"},
+         "path": f"{SUB_SHEET}{HALMET_UUID}", "sheetname": "/ADC/", "sheetfile": "s.kicad_sch"},
     ]
     assert found["texts"] == [
-        {"text": "HALMET v2.0.0 · HALSPA v0.5.0", "layer": "F.Silkscreen", "at": [210.0, 243.5], "size": 2.0}
+        {"text": "TestFixture_P75 · TestFixture_P100", "layer": "F.Silkscreen", "at": [210.0, 243.5], "size": 2.0}
     ]
