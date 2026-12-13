@@ -531,6 +531,19 @@ def test_export_netlist_failure_passes_error_through(tmp_path: Path) -> None:
         export_netlist(cli, tmp_path / "x.kicad_sch")
 
 
+def no_shebang_tool(path: Path) -> Path:
+    path.write_text("echo hello\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def test_export_netlist_unrunnable_cli_is_an_error(tmp_path: Path) -> None:
+    cli = no_shebang_tool(tmp_path / "kicad-cli")
+
+    with pytest.raises(InitSandwichError, match=r"kicad-cli"):
+        export_netlist(cli, tmp_path / "x.kicad_sch")
+
+
 # --- existing board ---
 
 EMPTY_BOARD = (
@@ -745,6 +758,25 @@ def test_init_sandwich_writer_without_output_is_an_error(tmp_path: Path) -> None
         run_init(tmp_path, project, python=stand_in_python(tmp_path, "exit 0\n"))
 
     assert not (project / "sandwich.kicad_pcb").exists()
+
+
+def test_init_sandwich_unrunnable_python_is_an_error(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+
+    with pytest.raises(InitSandwichError, match="no-shebang"):
+        run_init(tmp_path, project, python=no_shebang_tool(tmp_path / "no-shebang"))
+
+    assert not (project / "sandwich.kicad_pcb").exists()
+
+
+def test_init_sandwich_read_only_project_is_an_error(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+    project.chmod(0o555)
+    try:
+        with pytest.raises(InitSandwichError, match="temporary directory"):
+            run_init(tmp_path, project)
+    finally:
+        project.chmod(0o755)
 
 
 def test_init_sandwich_without_kicad_python_names_override(tmp_path: Path) -> None:

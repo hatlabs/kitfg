@@ -422,15 +422,25 @@ def find_tool(
     raise InitSandwichError(f"{what} not found; tried {', '.join(tried)}{hint}")
 
 
+def _temporary_directory(prefix: str, parent: Path | None) -> tempfile.TemporaryDirectory[str]:
+    try:
+        return tempfile.TemporaryDirectory(prefix=prefix, dir=parent)
+    except OSError as e:
+        raise InitSandwichError(f"cannot create a temporary directory: {e}") from e
+
+
 def export_netlist(kicad_cli: Path, schematic: Path) -> str:
     """The schematic's netlist in kicadsexpr format, as `kicad-cli` exports it."""
-    with tempfile.TemporaryDirectory(prefix="kitfg-netlist-") as tmp:
+    with _temporary_directory("kitfg-netlist-", None) as tmp:
         out = Path(tmp) / "netlist.net"
-        result = subprocess.run(
-            [str(kicad_cli), "sch", "export", "netlist", "-o", str(out), str(schematic)],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            result = subprocess.run(
+                [str(kicad_cli), "sch", "export", "netlist", "-o", str(out), str(schematic)],
+                capture_output=True,
+                text=True,
+            )
+        except OSError as e:
+            raise InitSandwichError(f"cannot run kicad-cli ({kicad_cli}): {e}") from e
         if result.returncode != 0 or not out.is_file():
             # kicad-cli prints Fontconfig warnings on stderr; keep only the tail.
             detail = "\n".join((result.stderr + result.stdout).strip().splitlines()[-5:])
@@ -484,15 +494,18 @@ def _project_file(project: Path) -> Path:
 
 def _run_writer(python: Path, spec: dict[str, Any], board: Path) -> None:
     # Written next to the target so the final rename stays on one file system.
-    with tempfile.TemporaryDirectory(prefix=".kitfg-init-sandwich-", dir=board.parent) as tmp:
+    with _temporary_directory(".kitfg-init-sandwich-", board.parent) as tmp:
         spec_file = Path(tmp) / "spec.json"
         spec_file.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
         out = Path(tmp) / board.name
-        result = subprocess.run(
-            [str(python), str(WRITER), str(spec_file), str(out)],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            result = subprocess.run(
+                [str(python), str(WRITER), str(spec_file), str(out)],
+                capture_output=True,
+                text=True,
+            )
+        except OSError as e:
+            raise InitSandwichError(f"cannot run KiCad's Python ({python}): {e}") from e
         if result.returncode != 0:
             # pcbnew prints wx assertions and debug lines when imported headless.
             lines = (result.stderr + result.stdout).strip().splitlines()
