@@ -24,6 +24,7 @@ _TOKEN = re.compile(
 )
 _ESCAPE = re.compile(r"\\(.)", re.DOTALL)
 _VARIABLE = re.compile(r"\$\{([^}]*)\}")
+_VERSIONED_NAME = re.compile(r"(.+)_v(\d.*)")
 
 HALSPA_PREFIX = "halspa"
 
@@ -245,12 +246,16 @@ def select_components(
     return halspa, dut
 
 
-def _display_value(value: str) -> str:
-    return value.replace("_v", " v")
+def _display_name(comp: Component) -> str:
+    """`halser_v1.0.1` as `HALSER v1.0.1`; a name without a version is kept as it is."""
+    name = _footprint_name(comp)
+    match = _VERSIONED_NAME.fullmatch(name)
+    return f"{match[1].upper()} v{match[2]}" if match else name
 
 
 def label_text(dut: Component, halspa: Component) -> str:
-    return f"{_display_value(dut.value)} · {_display_value(halspa.value)}"
+    """The default label, from the footprints, which the board's geometry fits."""
+    return f"{_display_name(dut)} · {_display_name(halspa)}"
 
 
 def parse_lib_table(text: str) -> dict[str, str]:

@@ -280,12 +280,20 @@ def test_label_text_puts_dut_first_and_spaces_versions() -> None:
     assert label_text(dut, halspa) == "HALMET v2.0.0 · HALSPA v0.5.0"
 
 
-def test_label_text_keeps_value_without_version_marker() -> None:
+def test_label_text_keeps_footprint_name_without_version_marker() -> None:
     halspa, dut = select_components(
-        components(HALSPA, comp_block("U2", "MyBoard", "L:f", ("a",), 5))
+        components(HALSPA, comp_block("U2", "Other", "L:MyBoard", ("a",), 5))
     )
 
     assert label_text(dut, halspa) == "MyBoard · HALSPA v0.5.0"
+
+
+def test_label_text_follows_footprint_when_value_lags() -> None:
+    halser = comp_block("U2", "HALSER_v1.0.0", "HL_Board:halser_v1.0.1", ("a",), 40)
+    old_halspa = comp_block("U1", "HALSPA_v0.4.0", "HL_Board:halspa_v0.5.0", ("b",), 300)
+    halspa, dut = select_components(components(old_halspa, halser))
+
+    assert label_text(dut, halspa) == "HALSER v1.0.1 · HALSPA v0.5.0"
 
 
 # --- library resolution ---

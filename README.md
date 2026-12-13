@@ -244,7 +244,7 @@ The tool extracts all testable pads from your PCB, groups them by hierarchical s
 
 ## Starting a HALSPA Sandwich Board
 
-`init-sandwich` creates the `.kicad_pcb` of a HALSPA sandwich project from its schematic. The new board holds two footprints at the grid origin, each linked to its schematic symbol: HALSPA on the back side, rotated 180°, so that it mates with the HALSPA board from below, and the DUT on the front side. It also gets 4 copper layers, A3 paper with the grid origin at the page centre, and one front silkscreen label 95 mm below the origin, such as `HALMET v2.0.0 · HALSPA v0.5.0`.
+`init-sandwich` creates the `.kicad_pcb` of a HALSPA sandwich project from its schematic. The new board holds two footprints at the grid origin, each linked to its schematic symbol: HALSPA on the back side, rotated 180°, so that it mates with the HALSPA board from below, and the DUT on the front side. It also gets 4 copper layers, A3 paper with the grid origin at the page centre, and one front silkscreen label 95 mm below the origin, built from the two footprint names: `halmet_v2.0.0` and `halspa_v0.5.0` give `HALMET v2.0.0 · HALSPA v0.5.0`.
 
 ### Prerequisites
 
