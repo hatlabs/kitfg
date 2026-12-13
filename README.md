@@ -48,7 +48,7 @@ generate-kipart-input my_pcb
 
 This creates two files:
 - `my_pcb.csv` - KiPart-compatible symbol data
-- `my_pcb.kicad_mod` - Footprint with THT pads (1.0mm drill, 1.6mm copper) at each test point location
+- `my_pcb.kicad_mod` - Footprint with THT pads (`--pad-drill` drill, default 1.0 mm, or the fixture config's plate A hole with `--fixture-config`; `--pad-size` copper, default 1.6 mm) at each test point location
 
 ### Creating the Complete Workflow
 
@@ -231,12 +231,13 @@ The tool generates a KiPart-compatible CSV with the following initial features:
 ### Footprint Details
 
 The generated `.kicad_mod` footprint includes:
-- **Round THT pads**: 1.0mm drill diameter, 1.6mm copper diameter
+- **Round THT pads**: `--pad-size` copper (default 1.6 mm), drilled at `--pad-drill` (default 1.0 mm) or, with `--fixture-config`, at the plate A hole (see [Sandwich holes from the fixture config](#sandwich-holes-from-the-fixture-config))
 - **Exact positioning**: Pads placed at the precise locations of testable pads from your PCB
 - **Pin numbering**: Matches the symbol pin numbering for consistency
 - **Board outline**: PCB outline from Edge.Cuts layer replicated on F.Fab layer for visual reference
 - **Silkscreen**: the board's F.SilkS and B.SilkS (board graphics and text, footprint graphics and visible text) on the same layers, so a sandwich adapter shows the DUT's markings. Silkscreen that lies entirely off the board outline is dropped
 - **Origin**: every item is placed relative to the board's grid origin, unmirrored, like the pads
+- **Fixture holes**: pad drills and unplated marker holes from the fixture config (see [Sandwich holes from the fixture config](#sandwich-holes-from-the-fixture-config))
 
 This footprint represents the physical interface points on your DUT for test probe connections, complete with the actual PCB shape for proper placement visualization.
 
@@ -246,6 +247,19 @@ Two optional tables in the `--pin-rules` file shape the footprint for a sandwich
 
 - `[[silkscreen.exclude]]` rectangles (`position` is the centre, `size` the width and height, in mm from the grid origin) drop every silkscreen item whose bounding box touches them. The tester board's file uses one to keep only the markings around its edge headers. The run prints how many items each layer lost, both off the board and through exclusion areas.
 - `[frame]` adds a jig frame: an Edge.Cuts rounded rectangle (`size`, `corner_radius`) centred on the footprint origin, unplated holes (`[[frame.hole]]`: `diameter`, `position`) and fiducials (`[[frame.fiducial]]`: `copper_diameter`, `mask_diameter`, `side`, `position`). Positions are footprint coordinates. For a footprint placed flipped on the adapter's back at 180°, a footprint point (x, y) lands at (−x, y) on the adapter, and a `back` fiducial ends up on its front copper.
+
+#### Sandwich holes from the fixture config
+
+On a sandwich adapter the adapter board is fixture plate A, so `--fixture-config FILE` takes every hole of the DUT footprint from the plate A (first) entry of an `[annotations]` table in the same config file the plate generator reads:
+
+- Each pad is drilled at the plate A hole of the pogo marker (`TestFixture_P50`, `_P75`, `_P100`) within 1 mm of it, or else of `[project]` `test_point_auto_annotation_type` (SMD test points) or `tht_pad_auto_annotation_type` (plated through-hole pads). This replaces `--pad-drill`. A pad whose annotation gives no plate A hole, a drill that is not smaller than `--pad-size`, or a pogo marker with no selected pad within 1 mm (the plates would drill a probe hole there) stops the run.
+- Each other `TestFixture_` marker gets an unplated hole of its plate A entry at the marker's position relative to the grid origin, such as 2.7 mm for an alignment pin's M2.5 screw. `None` gives no hole, as for a pressure pin.
+
+A `CounterboreHole` gives its through hole (`diameter_mm`); any type other than `SimpleHole`, `CounterboreHole` and `None`, a `diameter_mm` that is not positive, or a marker on the board without an entry stops the run before any file is written.
+
+A pad within 1 mm of `TestFixture_NoPin` is left out of the symbol and the footprint. A pad under a pogo marker is a pin like any other.
+
+Without `--fixture-config`, every pad gets `--pad-drill` and each `TestFixture_AlignmentPin_*` marker a 2.7 mm hole. Plate alignment pins are placed from `[plate_alignment_pins]`, not from markers, so they add no holes; on a HALSPA adapter the pillar holes come from the HALSPA footprint's `[frame]`.
 
 ### How It Works
 

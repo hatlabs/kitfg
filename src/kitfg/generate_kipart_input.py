@@ -1,9 +1,10 @@
 import argparse
 import ast
+import math
 import pathlib
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Dict, List, Set, Tuple
 
@@ -15,6 +16,7 @@ from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 
 import kitfg.kicad_mod as km
 import kitfg.kitfg as kf
+from kitfg.config import Config, ConfigError, load_config
 from kitfg.pin_rules import (
     BUILTIN_PIN_RULES,
     NO_NET,
@@ -45,6 +47,121 @@ LABEL_OFFSET_MM = 3.0
 LABEL_SIZE_MM = (1.0, 1.0)
 LABEL_THICKNESS_MM = 0.15
 FAB_OUTLINE_WIDTH_MM = 0.1
+ALIGNMENT_PIN_PREFIX = "TestFixture_AlignmentPin_"
+DEFAULT_ALIGNMENT_HOLE_MM = 2.7
+"""Without a fixture config, an alignment pin marker gets an M2.5 clearance
+hole, the screw hole of the PCB-based fixture stack."""
+
+
+class FixtureConfigError(Exception):
+    """A board marker or pad that the fixture config gives no usable hole."""
+
+
+@dataclass(frozen=True)
+class MarkerHole:
+    marker: str
+    position: tuple[float, float]
+    """Board position in mm."""
+    diameter: float
+
+
+def plate_a_hole(config: Config, annotation: str, user: str) -> float | None:
+    """The plate A (sandwich board) diameter of an annotation; None for no hole."""
+    if annotation not in config.annotations:
+        raise FixtureConfigError(f"{user}: no [annotations] entry {annotation!r}")
+    hole = config.annotations[annotation].A
+    return None if hole is None else hole.diameter_mm
+
+
+def marker_holes(
+    markers: Sequence[tuple[str, tuple[float, float]]],
+    config: Config | None,
+) -> list[MarkerHole]:
+    """The unplated hole each TestFixture_ marker puts in the sandwich board.
+
+    The sandwich board is plate A, so a marker's hole is the plate-A entry of
+    its annotation; a counterbore gives its through hole, and no hole type
+    gives no hole. Pogo and NoPin markers annotate a pad and drill none of
+    their own. Without a config, only alignment pin markers get holes.
+    """
+    if config is None:
+        return [
+            MarkerHole(name, position, DEFAULT_ALIGNMENT_HOLE_MM)
+            for name, position in markers
+            if name.startswith(ALIGNMENT_PIN_PREFIX)
+        ]
+    missing = sorted({name for name, _ in markers if name not in config.annotations})
+    if missing:
+        raise FixtureConfigError(
+            "markers on the board with no [annotations] entry: " + ", ".join(missing)
+        )
+    holes = []
+    for name, position in markers:
+        diameter = plate_a_hole(config, name, f"marker at {position}")
+        if diameter is not None and not kf.PAD_ANNOTATION.match(name):
+            holes.append(MarkerHole(name, position, diameter))
+    return holes
+
+
+def pad_drills(
+    pins: Sequence["PinData"],
+    markers: Sequence[tuple[str, tuple[float, float]]],
+    config: Config | None,
+    pad_drill: float,
+    pad_size: float,
+) -> dict[int, float]:
+    """Each pin's pad drill, by pin number.
+
+    With a config, a pad's drill is the plate-A hole of the pogo marker within
+    PAD_MARKER_RADIUS_MM of it, or else of the [project] auto-annotation type
+    for its pad kind. Without one, every pad gets pad_drill.
+    """
+    if config is None:
+        return {pin.pin_number: pad_drill for pin in pins}
+    pogo_markers = [
+        (name, pos)
+        for name, pos in markers
+        if kf.PAD_ANNOTATION.match(name) and name != kf.NO_PIN
+    ]
+    unmatched = [
+        f"{name} at {pos}"
+        for name, pos in pogo_markers
+        if not any(math.dist(pin.position, pos) < kf.PAD_MARKER_RADIUS_MM for pin in pins)
+    ]
+    if unmatched:
+        # The plates drill a probe hole at every pogo marker; the sandwich must too.
+        raise FixtureConfigError(
+            "pogo markers with no selected pad within "
+            f"{kf.PAD_MARKER_RADIUS_MM:g} mm: " + ", ".join(unmatched)
+        )
+    auto_types = {
+        "SMD": ("test_point_auto_annotation_type", config.project.test_point_auto_annotation_type),
+        "THT": ("tht_pad_auto_annotation_type", config.project.tht_pad_auto_annotation_type),
+    }
+    drills = {}
+    for pin in pins:
+        user = f"pin {pin.pin_number} ({pin.pin_name})"
+        near = [
+            name
+            for name, pos in pogo_markers
+            if math.dist(pin.position, pos) < kf.PAD_MARKER_RADIUS_MM
+        ]
+        if near:
+            annotation = near[0]
+        else:
+            key, annotation = auto_types[pin.pad_type]
+            if annotation is None:
+                raise FixtureConfigError(f"{user}: no pogo marker and no [project] {key}")
+        drill = plate_a_hole(config, annotation, user)
+        if drill is None:
+            raise FixtureConfigError(f"{user}: {annotation} has no plate A hole")
+        if drill >= pad_size:
+            raise FixtureConfigError(
+                f"{user}: {annotation} drill {drill:g} mm is not smaller than "
+                f"the {pad_size:g} mm pad (--pad-size)"
+            )
+        drills[pin.pin_number] = drill
+    return drills
 
 
 class UnitAssignmentError(Exception):
@@ -103,6 +220,16 @@ def parse_args() -> argparse.Namespace:
         "power_in pin per net. Hidden power_in pins join the global net of the same name, "
         "so use this only for parts whose rails are meant to join the adapter's "
         "same-named nets; leave it off for DUT parts",
+    )
+    parser.add_argument(
+        "--fixture-config",
+        metavar="FILE",
+        help="kitfg fixture config TOML, the one the plate generator reads. The "
+        "sandwich board is plate A: each pad is drilled at the plate-A hole of its "
+        "pogo marker or [project] auto-annotation type, replacing --pad-drill, and "
+        "each other TestFixture_ marker gets an unplated hole of its plate-A entry. "
+        f"Without it, pads get --pad-drill and TestFixture_AlignmentPin_ markers "
+        f"{DEFAULT_ALIGNMENT_HOLE_MM} mm holes",
     )
     parser.add_argument(
         "--single-unit",
@@ -560,12 +687,15 @@ def write_kicad_footprint(
     pad_size: float = 1.6,
     exclusions: Sequence[ExclusionArea] = (),
     frame: Frame | None = None,
+    holes: Sequence[MarkerHole] = (),
+    drills: Mapping[int, float] | None = None,
 ):
     """Write the footprint: THT pads, the board outline on F.Fab and the silkscreen.
 
     Everything is placed relative to the board's grid origin, without mirroring.
-    Silkscreen items touching an exclusion area are left out. A frame adds an
-    Edge.Cuts outline, holes and fiducials, in footprint coordinates.
+    Silkscreen items touching an exclusion area are left out. Each marker hole is an
+    unplated hole. A frame adds an Edge.Cuts outline, holes and
+    fiducials, in footprint coordinates.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -636,6 +766,9 @@ def write_kicad_footprint(
     for item in silkscreen:
         items.extend(writer.item(item))
 
+    pin_drills = {pin.pin_number: pad_drill for pin in pins} | dict(drills or {})
+    drill_counts = Counter(f"{pin_drills[pin.pin_number]:g} mm" for pin in pins)
+    print(f"  Pad drills: {', '.join(f'{n} x {k}' for k, n in drill_counts.items()) or 'none'}")
     for pin in pins:
         pos_x, pos_y = pin.position
         items.append(
@@ -646,10 +779,16 @@ def write_kicad_footprint(
                 km.Symbol("circle"),
                 km.xy("at", pos_x - origin_x, pos_y - origin_y),
                 km.node("size", pad_size, pad_size),
-                km.node("drill", pad_drill),
+                km.node("drill", pin_drills[pin.pin_number]),
                 km.node("layers", "*.Cu", "*.Mask"),
             )
         )
+
+    for hole in holes:
+        x, y = hole.position
+        items.append(km.npth_hole((x - origin_x, y - origin_y), hole.diameter))
+    counts = Counter(f"{hole.marker} {hole.diameter:g} mm" for hole in holes)
+    print(f"  Marker holes: {', '.join(f'{n} x {k}' for k, n in counts.items()) or 'none'}")
 
     if frame is not None:
         items.extend(km.frame_items(frame))
@@ -683,6 +822,11 @@ def main():
     try:
         rules = load_pin_rules(args.pin_rules) if args.pin_rules else BUILTIN_PIN_RULES
     except PinRulesError as e:
+        print(f"Error: {e}")
+        return 1
+    try:
+        config = load_config(args.fixture_config) if args.fixture_config else None
+    except ConfigError as e:
         print(f"Error: {e}")
         return 1
 
@@ -721,7 +865,10 @@ def main():
         pins, sheet_mapping, _ = extract_pcb_pins(
             board, rules, selection, args.single_unit
         )
-    except (UnitAssignmentError, SheetNamesError) as e:
+        markers = kf.get_marker_positions_mm(board)
+        holes = marker_holes(markers, config)
+        drills = pad_drills(pins, markers, config, args.pad_drill, args.pad_size)
+    except (UnitAssignmentError, SheetNamesError, FixtureConfigError) as e:
         print(f"Error: {e}")
         return 1
 
@@ -768,6 +915,8 @@ def main():
             args.pad_size,
             rules.silkscreen_exclusions,
             rules.frame,
+            holes,
+            drills,
         )
 
         print("\nFiles created!")

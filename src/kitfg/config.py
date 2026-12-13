@@ -1,7 +1,7 @@
 from typing import List, NamedTuple
 
 import toml
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
 
 
 class SimpleHole(BaseModel):
@@ -20,6 +20,39 @@ class Annotation(NamedTuple):
     A: HoleType
     B: HoleType
     C: HoleType
+
+
+class ConfigError(Exception):
+    """A fixture config that cannot be read, naming the file."""
+
+
+def parse_annotations_table(value: dict) -> dict[str, Annotation]:
+    """Each marker's three plate operations; type "None" is no operation.
+
+    Raises ValueError naming the marker for an unknown type or a non-positive
+    diameter, since a misspelled type would otherwise drop a hole silently.
+    """
+    hole_types = {"SimpleHole": SimpleHole, "CounterboreHole": CounterboreHole}
+
+    def _parse_annotation(marker: str, annotation: list[dict]) -> Annotation:
+        assert len(annotation) == 3
+        holes: list[HoleType] = []
+        for hole in annotation:
+            type_ = hole.pop("type", None)
+            if type_ is None:
+                raise ValueError(f"{marker}: hole entry without a type")
+            if type_ == "None":
+                holes.append(None)
+                continue
+            if type_ not in hole_types:
+                raise ValueError(f"{marker}: unknown hole type '{type_}'")
+            parsed = hole_types[type_](**hole)
+            if parsed.diameter_mm <= 0:
+                raise ValueError(f"{marker}: hole diameter must be positive")
+            holes.append(parsed)
+        return Annotation(A=holes[0], B=holes[1], C=holes[2])
+
+    return {key: _parse_annotation(key, val) for key, val in value.items()}
 
 
 class Project(BaseModel):
@@ -91,23 +124,17 @@ class Config(BaseModel):
 
     @field_validator("annotations", mode="before")
     def parse_annotations(cls, value):
-        def _parse_annotation(annotation: list[dict]) -> Annotation:
-            assert len(annotation) == 3
-            holes = []
-            for hole in annotation:
-                type_ = hole["type"]
-                del hole["type"]
-                if type_ == "SimpleHole":
-                    holes.append(SimpleHole(**hole))
-                elif type_ == "CounterboreHole":
-                    holes.append(CounterboreHole(**hole))
-                else:
-                    holes.append(None)
-            return Annotation(A=holes[0], B=holes[1], C=holes[2])
-
-        return {key: _parse_annotation(val) for key, val in value.items()}
+        return parse_annotations_table(value)
 
 
 def parse_config(file_path: str) -> Config:
     data = toml.load(file_path)
     return Config.model_validate(data)
+
+
+def load_config(file_path: str) -> Config:
+    """parse_config, with every way the file can be unreadable as a ConfigError."""
+    try:
+        return parse_config(file_path)
+    except (OSError, toml.TomlDecodeError, ValidationError, TypeError, AttributeError) as e:
+        raise ConfigError(f"{file_path}: {e}") from e

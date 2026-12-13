@@ -1,3 +1,4 @@
+import re
 from collections import Counter, defaultdict, namedtuple
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -27,12 +28,34 @@ PinInfo = namedtuple(
 )
 
 
+PAD_ANNOTATION = re.compile(r"TestFixture_(P\d+|NoPin)$")
+"""Markers that annotate the pad under them; other TestFixture_ markers place
+fixture features (alignment pins, pressure pins, pillars) and leave pads alone."""
+
+
+NO_PIN = "TestFixture_NoPin"
+PAD_MARKER_RADIUS_MM = 1.0
+"""A pad-annotating marker within this distance annotates the pad."""
+
+
+def annotates_pad(footprint: kbt.FootprintInstance) -> bool:
+    return PAD_ANNOTATION.match(footprint.definition.id.name) is not None
+
+
 def get_annotation_footprints(board: kipy.board.Board) -> list[kbt.FootprintInstance]:
     footprints = board.get_footprints()
     annotations = [
         fp for fp in footprints if fp.definition.id.name.startswith("TestFixture_")
     ]
     return annotations
+
+
+def get_marker_positions_mm(board: kipy.board.Board) -> list[tuple[str, tuple[float, float]]]:
+    """Each TestFixture_ marker's footprint name and board position in mm."""
+    return [
+        (fp.definition.id.name, (fp.position.x / 1e6, fp.position.y / 1e6))
+        for fp in get_annotation_footprints(board)
+    ]
 
 
 def get_test_point_smd_pads(board: kipy.board.Board) -> list[kbt.Pad]:
@@ -89,13 +112,14 @@ def get_tht_pads(board: kipy.board.Board) -> list[kbt.Pad]:
 def get_unannotated(
     pads: list[kbt.Pad],
     annotation_footprints: list[kbt.FootprintInstance],
-    radius_mm=1.0,
+    radius_mm=PAD_MARKER_RADIUS_MM,
 ) -> list[kbt.Pad]:
     """
-    Get all pads that don't have an annotation footprint within
+    Get all pads that don't have a pad-annotating marker within
     a radius of radius mm.
     """
     unannotated_pads: list[kbt.Pad] = []
+    annotation_footprints = [fp for fp in annotation_footprints if annotates_pad(fp)]
 
     for pad in pads:
         pad_pos_nm = pad.position
@@ -239,8 +263,10 @@ def get_all_testable_pads_with_footprints(
     """
     pad_footprint_pairs = []
 
-    # Get annotation footprints to filter out already annotated pads
-    annotation_footprints = get_annotation_footprints(board)
+    # A NoPin marker leaves its pad out; a pogo marker only sizes its pad.
+    annotation_footprints = [
+        fp for fp in get_annotation_footprints(board) if fp.definition.id.name == NO_PIN
+    ]
 
     # Get all footprints
     all_footprints = board.get_footprints()
@@ -258,13 +284,13 @@ def get_all_testable_pads_with_footprints(
         try:
             for pad in footprint.definition.pads:
                 if is_selected_pad(pad, footprint, selection):
-                    # Check if this pad is unannotated (not close to any TestFixture_ footprint)
+                    # Left out: a NoPin marker within 1 mm.
                     pad_pos_nm = pad.position
                     is_unannotated = True
                     for annotation in annotation_footprints:
                         annotation_pos_nm = annotation.position
                         distance = (annotation_pos_nm - pad_pos_nm).length()
-                        if distance < 1.0 * 1e6:  # 1mm radius in nm
+                        if distance < PAD_MARKER_RADIUS_MM * 1e6:
                             is_unannotated = False
                             break
 
