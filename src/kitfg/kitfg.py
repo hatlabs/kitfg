@@ -1,4 +1,5 @@
-from collections import defaultdict, namedtuple
+from collections import Counter, defaultdict, namedtuple
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import breakneck.conversions as bnc
@@ -8,13 +9,13 @@ import kipy.board
 import kipy.board_types as kbt
 import shapely
 import shapely.geometry as sg
-from kipy.geometry import Vector2
+from kipy.geometry import Box2, Vector2
 from kipy.proto.board.board_commands_pb2 import BoardOriginType
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import PadType
 
 import kitfg.config as kfc
-from kitfg.pin_rules import NO_NET
+from kitfg.pin_rules import NO_NET, ExclusionArea
 
 # kipy's 2 s default is too short for KiCad to list a large board's footprints.
 KICAD_TIMEOUT_MS = 30_000
@@ -299,6 +300,154 @@ def get_edge(board: kipy.board.Board) -> sg.LinearRing:
 def get_grid_origin_mm(board: kipy.board.Board) -> tuple[float, float]:
     origin = board.get_origin(BoardOriginType.BOT_GRID)
     return (origin.x / 1e6, origin.y / 1e6)
+
+
+SILKSCREEN_LAYERS = (BL.BL_F_SilkS, BL.BL_B_SilkS)
+
+REFERENCE_VARIABLE = "${REFERENCE}"
+"""Footprint text showing its own footprint's reference."""
+
+SilkscreenItem = kbt.BoardShape | kbt.BoardText
+
+
+def get_silkscreen_items(board: kipy.board.Board) -> list[SilkscreenItem]:
+    """Collect the F.SilkS and B.SilkS shapes and visible text of the board.
+
+    Board items and footprint items both come in board coordinates. Text
+    variables are resolved: ${REFERENCE} to the owning footprint's reference,
+    the rest by the board.
+    """
+    shapes: list[SilkscreenItem] = [
+        shape for shape in board.get_shapes() if shape.layer in SILKSCREEN_LAYERS
+    ]
+    texts: list[kbt.BoardText] = []
+    text_boxes = 0
+    for item in board.get_text():
+        if item.layer not in SILKSCREEN_LAYERS:
+            continue
+        if isinstance(item, kbt.BoardText):
+            texts.append(item)
+        else:
+            text_boxes += 1
+
+    for footprint in board.get_footprints():
+        shapes.extend(
+            shape
+            for shape in footprint.definition.shapes
+            if shape.layer in SILKSCREEN_LAYERS
+        )
+        reference = footprint.reference_field.text.value
+        for item in footprint.texts_and_fields:
+            if isinstance(item, kbt.Field):
+                if not item.visible:
+                    continue
+                item = item.text
+            if item.layer not in SILKSCREEN_LAYERS:
+                continue
+            if isinstance(item, kbt.BoardTextBox):
+                text_boxes += 1
+                continue
+            item.value = item.value.replace(REFERENCE_VARIABLE, reference)
+            texts.append(item)
+
+    if text_boxes:
+        print(f"  Silkscreen: {text_boxes} text boxes not copied")
+
+    with_variables = [item for item in texts if "${" in item.value]
+    if with_variables:
+        expanded = board.expand_text_variables([item.value for item in with_variables])
+        for item, value in zip(with_variables, expanded, strict=True):
+            item.value = value
+    return shapes + texts
+
+
+def boxes_overlap(
+    box: tuple[float, float, float, float], area: ExclusionArea
+) -> bool:
+    """Whether box (x0, y0, x1, y1) touches the area; all in grid-origin mm."""
+    x0, y0, x1, y1 = box
+    (cx, cy), (width, height) = area.position, area.size
+    return (
+        x0 <= cx + width / 2
+        and x1 >= cx - width / 2
+        and y0 <= cy + height / 2
+        and y1 >= cy - height / 2
+    )
+
+
+def get_bounding_boxes(
+    board: kipy.board.Board, items: Sequence[SilkscreenItem]
+) -> list[Box2 | None]:
+    boxes = board.get_item_bounding_box(items)
+    if len(boxes) == len(items):
+        return list(boxes)
+    # kipy drops the items KiCad gives no box, so the list no longer lines up.
+    return [board.get_item_bounding_box(item) for item in items]
+
+
+OUTLINE_SNAP_MM = 0.001
+"""Grid the board outline is snapped to; arc endpoints carry float noise."""
+
+
+def board_outline_polygon(outline: sg.LinearRing) -> sg.Polygon | None:
+    """The board area in board mm (y down) from kf.get_edge's Y-negated ring.
+
+    None when the ring gives no valid area.
+    """
+    try:
+        polygon = shapely.set_precision(
+            sg.Polygon([(x, -y) for x, y in outline.coords]), OUTLINE_SNAP_MM
+        )
+    except shapely.errors.GEOSException:
+        # GEOS cannot snap some invalid rings, a self-crossing one among them.
+        return None
+    if not isinstance(polygon, sg.Polygon) or polygon.is_empty or not polygon.is_valid:
+        return None
+    return polygon
+
+
+@dataclass(frozen=True)
+class SilkscreenSelection:
+    """The silkscreen items to copy, and how many each filter dropped per layer."""
+
+    items: list[SilkscreenItem]
+    off_board: Counter[BL.ValueType]
+    excluded: Counter[BL.ValueType]
+
+
+def select_silkscreen_items(
+    board: kipy.board.Board,
+    items: Sequence[SilkscreenItem],
+    outline: sg.Polygon | None,
+    exclusions: Sequence[ExclusionArea],
+    origin_mm: tuple[float, float],
+) -> SilkscreenSelection:
+    """Drop items off the board, then items touching an exclusion area.
+
+    Both tests use KiCad's bounding box. An item is off the board when its
+    box does not touch the outline, so items straddling the edge stay.
+    Without an outline nothing is off the board. Items KiCad gives no box
+    are kept.
+    """
+    selection = SilkscreenSelection([], Counter(), Counter())
+    if not items or (outline is None and not exclusions):
+        selection.items.extend(items)
+        return selection
+
+    origin_x, origin_y = origin_mm
+    for item, box in zip(items, get_bounding_boxes(board, items), strict=True):
+        if box is not None:
+            x0, y0 = box.pos.x / 1e6, box.pos.y / 1e6
+            x1, y1 = x0 + box.size.x / 1e6, y0 + box.size.y / 1e6
+            if outline is not None and not outline.intersects(sg.box(x0, y0, x1, y1)):
+                selection.off_board[item.layer] += 1
+                continue
+            corners = (x0 - origin_x, y0 - origin_y, x1 - origin_x, y1 - origin_y)
+            if any(boxes_overlap(corners, area) for area in exclusions):
+                selection.excluded[item.layer] += 1
+                continue
+        selection.items.append(item)
+    return selection
 
 
 def get_annotation_positions(

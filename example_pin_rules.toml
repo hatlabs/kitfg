@@ -72,3 +72,38 @@ power = "rail"
 # [[unit]]
 # name = "SENSE"
 # sheets = ['^/Current Sense/']
+
+# Footprint silkscreen and frame examples; uncomment and adapt them. Both
+# tables are optional, and without --pin-rules there is neither.
+#
+# The footprint always gets the board's F.SilkS and B.SilkS that touch the
+# board outline: board graphics and text, and footprint graphics and visible
+# text. Each [[silkscreen.exclude]]
+# rectangle drops every item whose bounding box touches it; the run prints how
+# many items each layer lost. position is the rectangle's centre and size its
+# [width, height], in mm from the board's grid origin with the board's axes
+# (y down), which are also the footprint's coordinates.
+#
+# [frame] adds a jig frame: an Edge.Cuts rounded rectangle of size
+# [width, height] centred on the footprint origin, with corner_radius at most
+# half the shorter side, plus unplated holes ([[frame.hole]]) and fiducials
+# ([[frame.fiducial]]: a copper dot with a mask opening and no paste, on the
+# "front" or "back" side). Their positions are footprint coordinates in mm.
+#
+# [[silkscreen.exclude]]
+# position = [0, 0]
+# size = [200, 150]
+#
+# [frame]
+# size = [260, 200]
+# corner_radius = 3
+#
+# [[frame.hole]]
+# diameter = 3.2
+# position = [-125, -95]
+#
+# [[frame.fiducial]]
+# copper_diameter = 1
+# mask_diameter = 2
+# side = "front"
+# position = [-110, -95]

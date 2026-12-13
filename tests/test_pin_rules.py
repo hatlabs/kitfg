@@ -6,6 +6,11 @@ import pytest
 from kitfg.pin_rules import (
     BUILTIN_PIN_RULES,
     NO_NET,
+    BoardSide,
+    ExclusionArea,
+    Fiducial,
+    Frame,
+    FrameHole,
     PinClassification,
     PinRule,
     PinRules,
@@ -407,6 +412,144 @@ def test_load_pin_rules_without_pin_side_keeps_derived_sides(tmp_path: Path) -> 
     ],
 )
 def test_load_pin_rules_rejects_invalid_pin_side(
+    tmp_path: Path, text: str, location: str, problem: str
+) -> None:
+    path = write_rules(tmp_path, text + VALID_RULE)
+    with pytest.raises(PinRulesError) as excinfo:
+        load_pin_rules(path)
+    message = str(excinfo.value)
+    assert message.startswith(f"{path}: {location}: ")
+    assert problem in message
+
+
+SILKSCREEN_AND_FRAME = """
+[[silkscreen.exclude]]
+position = [0, 0]
+size = [200, 150]
+
+[[silkscreen.exclude]]
+position = [-50.5, 20]
+size = [10, 4.5]
+
+[frame]
+size = [260, 200]
+corner_radius = 3
+
+[[frame.hole]]
+diameter = 3.2
+position = [-125, -95]
+
+[[frame.hole]]
+diameter = 1.152
+position = [115, 95]
+
+[[frame.fiducial]]
+copper_diameter = 1
+mask_diameter = 2
+side = "back"
+position = [-110, -95]
+"""
+
+
+def test_load_pin_rules_reads_silkscreen_and_frame_tables(tmp_path: Path) -> None:
+    rules = load_pin_rules(write_rules(tmp_path, VALID_RULE + SILKSCREEN_AND_FRAME))
+
+    assert rules.silkscreen_exclusions == (
+        ExclusionArea(position=(0.0, 0.0), size=(200.0, 150.0)),
+        ExclusionArea(position=(-50.5, 20.0), size=(10.0, 4.5)),
+    )
+    assert rules.frame == Frame(
+        size=(260.0, 200.0),
+        corner_radius=3.0,
+        holes=(
+            FrameHole(diameter=3.2, position=(-125.0, -95.0)),
+            FrameHole(diameter=1.152, position=(115.0, 95.0)),
+        ),
+        fiducials=(
+            Fiducial(
+                copper_diameter=1.0,
+                mask_diameter=2.0,
+                side=BoardSide.BACK,
+                position=(-110.0, -95.0),
+            ),
+        ),
+    )
+
+
+def test_frame_holes_and_fiducials_are_optional(tmp_path: Path) -> None:
+    text = VALID_RULE + "[frame]\nsize = [100, 80]\ncorner_radius = 0\n"
+    rules = load_pin_rules(write_rules(tmp_path, text))
+    assert rules.frame == Frame((100.0, 80.0), 0.0, (), ())
+    assert rules.silkscreen_exclusions == ()
+
+
+def test_load_pin_rules_without_tables_has_no_exclusion_and_no_frame(
+    tmp_path: Path,
+) -> None:
+    rules = load_pin_rules(write_rules(tmp_path, VALID_RULE))
+    assert rules.silkscreen_exclusions == ()
+    assert rules.frame is None
+    assert BUILTIN_PIN_RULES.silkscreen_exclusions == ()
+    assert BUILTIN_PIN_RULES.frame is None
+
+
+def uncomment_example_tables(text: str) -> str:
+    """Uncomment the example's commented [silkscreen] and [frame] blocks."""
+    start = text.index("# [[silkscreen.exclude]]")
+    head, tail = text[:start], text[start:]
+    return head + re.sub(r"^# ", "", tail, flags=re.MULTILINE)
+
+
+def test_example_silkscreen_and_frame_tables_load_when_uncommented(
+    tmp_path: Path,
+) -> None:
+    text = uncomment_example_tables(EXAMPLE_RULES.read_text())
+    rules = load_pin_rules(write_rules(tmp_path, text))
+    assert rules.silkscreen_exclusions
+    assert rules.frame is not None
+    assert rules.frame.holes and rules.frame.fiducials
+
+
+FRAME = "[frame]\nsize = [260, 200]\ncorner_radius = 3\n"
+HOLE = "[[frame.hole]]\ndiameter = 3.2\nposition = [0, 0]\n"
+FIDUCIAL = (
+    "[[frame.fiducial]]\ncopper_diameter = 1\nmask_diameter = 2\n"
+    "side = 'front'\nposition = [0, 0]\n"
+)
+EXCLUDE = "[[silkscreen.exclude]]\nposition = [0, 0]\nsize = [10, 10]\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "location", "problem"),
+    [
+        ("silkscreen = 1\n", "silkscreen", "must be a table"),
+        ("[silkscreen]\nexclude = 1\n", "silkscreen", "'exclude' must be an array of tables"),
+        ("[silkscreen]\nkeep = []\n", "silkscreen", "unknown key 'keep'"),
+        (EXCLUDE.replace("[10, 10]", "[-10, 10]"), "silkscreen: exclude 1", "'size'"),
+        (EXCLUDE.replace("[10, 10]", "[10, 0]"), "silkscreen: exclude 1", "'size'"),
+        (EXCLUDE + EXCLUDE.replace("[0, 0]", "[1]"), "silkscreen: exclude 2", "'position'"),
+        (EXCLUDE.replace("position = [0, 0]\n", ""), "silkscreen: exclude 1", "missing 'position'"),
+        (EXCLUDE.replace("[0, 0]", "['a', 0]"), "silkscreen: exclude 1", "'position'"),
+        (EXCLUDE + "colour = 'red'\n", "silkscreen: exclude 1", "unknown key 'colour'"),
+        ("frame = 1\n", "frame", "must be a table"),
+        ("[frame]\ncorner_radius = 3\n", "frame", "missing 'size'"),
+        ("[frame]\nsize = [260, 200]\n", "frame", "missing 'corner_radius'"),
+        (FRAME.replace("[260, 200]", "[0, 200]"), "frame", "'size'"),
+        (FRAME.replace("= 3", "= -1"), "frame", "'corner_radius'"),
+        (FRAME.replace("= 3", "= 100.5"), "frame", "'corner_radius' 100.5 is more than half the shorter side"),
+        (FRAME.replace("= 3", "= true"), "frame", "'corner_radius'"),
+        (FRAME + "depth = 1\n", "frame", "unknown key 'depth'"),
+        (FRAME + HOLE.replace("3.2", "0"), "frame: hole 1", "'diameter' must be positive"),
+        (FRAME + HOLE + HOLE.replace("3.2", "-1"), "frame: hole 2", "'diameter' must be positive"),
+        (FRAME + HOLE.replace("position = [0, 0]\n", ""), "frame: hole 1", "missing 'position'"),
+        (FRAME + FIDUCIAL.replace("copper_diameter = 1", "copper_diameter = 0"), "frame: fiducial 1", "'copper_diameter' must be positive"),
+        (FRAME + FIDUCIAL.replace("mask_diameter = 2", "mask_diameter = 0.5"), "frame: fiducial 1", "'mask_diameter' 0.5 is smaller than 'copper_diameter' 1"),
+        (FRAME + FIDUCIAL.replace("'front'", "'top'"), "frame: fiducial 1", "unknown side 'top'; expected one of front, back"),
+        (FRAME + FIDUCIAL.replace("side = 'front'\n", ""), "frame: fiducial 1", "missing 'side'"),
+        (FRAME + "hole = 1\n", "frame", "'hole' must be an array of tables"),
+    ],
+)
+def test_load_pin_rules_rejects_invalid_silkscreen_or_frame(
     tmp_path: Path, text: str, location: str, problem: str
 ) -> None:
     path = write_rules(tmp_path, text + VALID_RULE)
