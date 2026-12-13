@@ -48,9 +48,17 @@ kipart output/dut.csv -o output/dut.kicad_sym
 # For a DUT part generated with --single-unit, keep the CSV row order:
 kipart output/dut.csv -s row -o output/dut.kicad_sym
 
+# Start a HALSPA sandwich board: writes <project>.kicad_pcb holding the HALSPA footprint
+# (B.Cu, 180°) and the DUT footprint (F.Cu) at the grid origin, linked to their symbols
+init-sandwich path/to/sandwich.kicad_pro
+#   --halspa REF / --dut REF   override the automatic choice
+#   --label TEXT               replace the F.SilkS label
+#   --kicad-python PATH        interpreter with pcbnew (default: KiCad's bundled Python)
+
 # Carry hand edits (graphics, pin positions) from an old symbol onto a regenerated one
 python scripts/merge_symbol_simple.py old.kicad_sym new.kicad_sym merged.kicad_sym
 
+# init-sandwich needs KiCad installed (kicad-cli and its bundled Python), not a running editor.
 # kitfg and generate-kipart-input require:
 # - KiCad PCB Editor to be open with the target project
 # - Python scripting API enabled in KiCad settings
@@ -108,6 +116,16 @@ The codebase is organized into these modules:
 
 ### `sheet_names.py` (Sheet Names from the Board File)
 - kipy gives no sheet names (`SheetPath.path_human_readable` is empty), so `read_sheet_names()` scans the saved `.kicad_pcb` for each footprint's `(path …)` and `(sheetname …)`; `footprint_path_key()` builds the same path from a kipy footprint's `sheet_path` KIIDs, and `board_file_path()` finds the file from `board.document` (never `board.get_project()`, which changes the board's document)
+
+### `init_sandwich.py` (Sandwich Board Bootstrap)
+- Entry point of `init-sandwich`. Exports the schematic netlist with `kicad-cli sch export netlist` and reads it with its own S-expression tree parser (`parse_netlist()`); pin counts come from each component's `units`/`pins` blocks
+- `select_components()`: HALSPA is the component whose footprint name starts with `halspa`, the DUT the other footprinted component with the most pins; ambiguity or absence raises `InitSandwichError` listing the components
+- `footprint_path()`: sheet path tstamps plus the component's first `tstamps` entry, the UUID KiCad links multi-unit symbols' footprints to. kicad-cli's schematic-parity DRC matches footprints by reference only, so it cannot confirm this link
+- `resolve_library()`: project `fp-lib-table`, then the global one in `kicad_config_dir()`; `${VAR}` from the environment, then `kicad_common.json`, plus `${KIPRJMOD}`
+- `init_sandwich()`: refuses a board holding footprints, drawings, tracks or other items (`board_contents()`), builds the spec (`build_spec()`), runs the writer into a temporary directory next to the board and renames the result into place
+
+### `kicad_board_writer.py` (Board Writer, run by KiCad's Python)
+- Run as a script with KiCad's bundled Python 3.9; imports nothing from kitfg. Builds the board with pcbnew from the JSON spec: copper layer count, grid origin, footprints (HALSPA flipped with `Flip()` then set to 180°), the label. pcbnew does not wrap `PAGE_INFO`, so the paper size is set by editing the saved empty board's `(paper ...)` line and loading it back. Errors go to stderr prefixed `kicad_board_writer error: `
 
 ### `scripts/merge_symbol_simple.py` (Symbol Merge)
 - Standalone script, not part of the package
