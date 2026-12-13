@@ -51,16 +51,21 @@ KICAD_PYTHON_CANDIDATES = (
 WRITER = Path(__file__).with_name("kicad_board_writer.py")
 WRITER_ERROR_PREFIX = "kicad_board_writer error: "
 
-_BOARD_ITEMS = {
-    "footprint": "footprints",
-    "segment": "tracks",
-    "arc": "tracks",
-    "via": "vias",
-    "zone": "zones",
-    "dimension": "dimensions",
-    "group": "groups",
-}
-"""Top-level board items that mean the board has work on it; gr_* are drawings."""
+_EMPTY_BOARD_ITEMS = frozenset(
+    {
+        "version",
+        "generator",
+        "generator_version",
+        "general",
+        "paper",
+        "layers",
+        "setup",
+        "net",
+        "embedded_fonts",
+        "embedded_files",
+    }
+)
+"""Top-level items KiCad writes into a new board; any other item is work on the board."""
 
 
 class InitSandwichError(Exception):
@@ -429,7 +434,7 @@ def export_netlist(kicad_cli: Path, schematic: Path) -> str:
 
 
 def board_contents(board: Path) -> dict[str, int]:
-    """Count the footprints, drawings, tracks and other items at the board's top level."""
+    """Count the board's top-level items that a new board does not have, and a stackup."""
     if not board.exists():
         return {}
     try:
@@ -438,6 +443,7 @@ def board_contents(board: Path) -> dict[str, int]:
         raise InitSandwichError(f"{board}: cannot read board file: {e}") from e
     counts: dict[str, int] = {}
     depth = 0
+    top = ""
     for match in _TOKEN.finditer(text):
         head, close = match.group(1), match.group(2)
         if close is not None:
@@ -445,16 +451,17 @@ def board_contents(board: Path) -> dict[str, int]:
         elif head is not None:
             depth += 1
             if depth == 2:
-                kind = "drawings" if head.startswith("gr_") else _BOARD_ITEMS.get(head)
-                if kind is not None:
-                    counts[kind] = counts.get(kind, 0) + 1
+                top = head
+                kind = None if head in _EMPTY_BOARD_ITEMS else head
+            else:
+                kind = "stackup" if depth == 3 and top == "setup" and head == "stackup" else None
+            if kind is not None:
+                counts[kind] = counts.get(kind, 0) + 1
     return counts
 
 
 def _describe_contents(counts: dict[str, int]) -> str:
-    return ", ".join(
-        f"{n} {kind if n != 1 else kind.rstrip('s')}" for kind, n in counts.items()
-    )
+    return ", ".join(f"{n} {kind}" for kind, n in counts.items())
 
 
 def _project_file(project: Path) -> Path:

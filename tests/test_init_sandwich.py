@@ -568,7 +568,64 @@ def test_board_contents_counts_footprints_drawings_and_tracks(tmp_path: Path) ->
     board = tmp_path / "b.kicad_pcb"
     board.write_text(board_with(FOOTPRINT, FOOTPRINT, GR_LINE, GR_TEXT, SEGMENT), encoding="utf-8")
 
-    assert board_contents(board) == {"footprints": 2, "drawings": 2, "tracks": 1}
+    assert board_contents(board) == {"footprint": 2, "gr_line": 1, "gr_text": 1, "segment": 1}
+
+
+def test_board_contents_of_board_as_kicad_writes_it_is_empty(tmp_path: Path) -> None:
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text(
+        EMPTY_BOARD.replace(
+            '\t(paper "A4")\n',
+            '\t(generator_version "10.0")\n\t(general\n\t\t(thickness 1.6)\n\t)\n'
+            '\t(paper "A4")\n',
+        ).replace("\t(embedded_fonts no)\n", "\t(embedded_fonts no)\n\t(embedded_files)\n"),
+        encoding="utf-8",
+    )
+
+    assert board_contents(board) == {}
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        '\t(target plus\n\t\t(at 0 0)\n\t\t(size 5)\n\t)\n',
+        '\t(image\n\t\t(at 0 0)\n\t\t(layer "F.SilkS")\n\t)\n',
+        '\t(table\n\t\t(column_count 2)\n\t)\n',
+        '\t(zone\n\t\t(net 0)\n\t\t(layer "F.Cu")\n\t)\n',
+        '\t(via\n\t\t(at 0 0)\n\t\t(size 0.6)\n\t)\n',
+        '\t(arc\n\t\t(start 0 0)\n\t\t(mid 1 1)\n\t\t(end 2 0)\n\t)\n',
+        '\t(group ""\n\t\t(members "a")\n\t)\n',
+        '\t(dimension\n\t\t(type aligned)\n\t)\n',
+        '\t(title_block\n\t\t(title "x")\n\t)\n',
+        '\t(property "REV" "1")\n',
+    ],
+    ids=["target", "image", "table", "zone", "via", "arc", "group", "dimension", "title_block", "property"],
+)
+def test_init_sandwich_refuses_board_with_any_other_item(tmp_path: Path, item: str) -> None:
+    project = sandwich_project(tmp_path)
+    board = project / "sandwich.kicad_pcb"
+    board.write_text(board_with(item), encoding="utf-8")
+    head = item.split("(", 1)[1].split()[0]
+
+    with pytest.raises(InitSandwichError, match=rf"1 {head}\b"):
+        run_init(tmp_path, project)
+
+    assert board.read_text(encoding="utf-8") == board_with(item)
+
+
+def test_init_sandwich_refuses_board_with_stackup(tmp_path: Path) -> None:
+    project = sandwich_project(tmp_path)
+    board = project / "sandwich.kicad_pcb"
+    board.write_text(
+        EMPTY_BOARD.replace(
+            "\t(setup\n",
+            '\t(setup\n\t\t(stackup\n\t\t\t(layer "F.SilkS"\n\t\t\t\t(type "Top Silk Screen")\n\t\t\t)\n\t\t)\n',
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(InitSandwichError, match="stackup"):
+        run_init(tmp_path, project)
 
 
 def test_init_sandwich_refuses_board_with_work_on_it(tmp_path: Path) -> None:
@@ -577,7 +634,7 @@ def test_init_sandwich_refuses_board_with_work_on_it(tmp_path: Path) -> None:
     board.write_text(board_with(FOOTPRINT, GR_LINE), encoding="utf-8")
     before = board.read_text(encoding="utf-8")
 
-    with pytest.raises(InitSandwichError, match=r"1 footprint.*1 drawing"):
+    with pytest.raises(InitSandwichError, match=r"1 footprint.*1 gr_line"):
         run_init(tmp_path, project)
 
     assert board.read_text(encoding="utf-8") == before

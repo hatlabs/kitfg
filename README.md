@@ -250,7 +250,7 @@ The tool extracts all testable pads from your PCB, groups them by hierarchical s
 
 - KiCad installed. The command runs `kicad-cli` to read the schematic, and writes the board with KiCad's bundled Python, which has `pcbnew`. On macOS both are found inside `/Applications/KiCad/KiCad.app`; on Linux `kicad-cli` must be on `PATH` and `/usr/bin/python3` must be able to `import pcbnew`.
 - The footprint libraries of both symbols in the project's `fp-lib-table` or in KiCad's global one. `${VAR}` in a library path is taken from the environment, then from KiCad's Configure Paths settings.
-- No board yet, or an empty one. A board holding footprints, drawings or tracks is never overwritten.
+- No board yet, or an empty one. A board holding anything KiCad does not write into a new board, such as a footprint, drawing, track, image or custom stackup, is never overwritten.
 
 ### Usage
 
