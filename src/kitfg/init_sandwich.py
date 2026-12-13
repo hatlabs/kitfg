@@ -591,7 +591,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         board = init_sandwich(
-            args.project, args.halspa, args.dut, args.label, args.kicad_python
+            args.project,
+            halspa=args.halspa,
+            dut=args.dut,
+            label=args.label,
+            kicad_python=args.kicad_python,
         )
     except InitSandwichError as e:
         print(f"Error: {e}", file=sys.stderr)

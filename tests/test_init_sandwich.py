@@ -1,7 +1,11 @@
 import json
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+from kitfg import init_sandwich as init_sandwich_module
 
 from kitfg.init_sandwich import (
     KICAD_PYTHON_CANDIDATES,
@@ -13,6 +17,7 @@ from kitfg.init_sandwich import (
     find_tool,
     footprint_path,
     init_sandwich,
+    kicad_config_dir,
     label_text,
     main,
     parse_lib_table,
@@ -401,6 +406,20 @@ def test_resolve_library_missing_directory_is_an_error(tmp_path: Path) -> None:
 
     with pytest.raises(InitSandwichError, match=r"HL_Board.*not a directory"):
         resolve_library("HL_Board", tmp_path, config, env={"HL_KICAD_DIR": str(tmp_path / "none")})
+
+
+def test_kicad_config_dir_picks_newest_version_numerically(tmp_path: Path) -> None:
+    for name in ("9.0", "10.0", "colors"):
+        (tmp_path / name).mkdir()
+
+    assert kicad_config_dir({"KICAD_CONFIG_HOME": str(tmp_path)}) == tmp_path / "10.0"
+
+
+def test_kicad_config_dir_without_version_folder_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "colors").mkdir()
+
+    with pytest.raises(InitSandwichError, match="no KiCad configuration"):
+        kicad_config_dir({"KICAD_CONFIG_HOME": str(tmp_path)})
 
 
 # --- spec ---
@@ -801,6 +820,36 @@ def test_main_reports_error_and_returns_nonzero(
     assert main([str(tmp_path / "missing.kicad_pro")]) == 1
 
     assert "missing.kicad_pro" in capsys.readouterr().err
+
+
+def test_main_passes_options_and_reports_board(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    received: dict[str, Any] = {}
+
+    def fake_init_sandwich(
+        project: Path, *, halspa: str, dut: str, label: str, kicad_python: str
+    ) -> Path:
+        received.update(
+            project=project, halspa=halspa, dut=dut, label=label, kicad_python=kicad_python
+        )
+        return tmp_path / "s.kicad_pcb"
+
+    monkeypatch.setattr(init_sandwich_module, "init_sandwich", fake_init_sandwich)
+
+    code = main(
+        ["proj", "--halspa", "U1", "--dut", "U2", "--label", "L", "--kicad-python", "/py"]
+    )
+
+    assert code == 0
+    assert received == {
+        "project": Path("proj"),
+        "halspa": "U1",
+        "dut": "U2",
+        "label": "L",
+        "kicad_python": "/py",
+    }
+    assert f"Wrote {tmp_path / 's.kicad_pcb'}" in capsys.readouterr().out
 
 
 # --- integration with KiCad's Python ---
