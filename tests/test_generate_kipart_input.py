@@ -68,6 +68,9 @@ def make_pad(net_name: str, x_mm: float, pad_name: str = "1") -> SimpleNamespace
     )
 
 
+FAKE_EDGE = sg.LinearRing([(0, 0), (10, 0), (10, 5), (0, 5)])
+
+
 @pytest.fixture
 def fake_board(monkeypatch: pytest.MonkeyPatch):
     """Patch the kitfg board accessors to serve the given (reference, net) pads."""
@@ -77,10 +80,13 @@ def fake_board(monkeypatch: pytest.MonkeyPatch):
         footprint=make_footprint,
         grid_origin: tuple[float, float] = (0.0, 0.0),
         silkscreen: Sequence[BoardShape | BoardText] = (),
+        edge: sg.LinearRing | None = FAKE_EDGE,
     ) -> None:
         """Each pad is (reference, net, *extra); `footprint(reference, *extra)` makes its footprint.
 
-        `silkscreen` is what the board's silkscreen collection returns.
+        `silkscreen` is what the board's silkscreen collection returns, and
+        `edge` what kf.get_edge returns (Y negated, like breakneck); None
+        makes it fail like a board without a usable outline.
         """
         pairs = [
             (make_pad(net, float(i)), footprint(ref, *extra))
@@ -88,9 +94,12 @@ def fake_board(monkeypatch: pytest.MonkeyPatch):
         ]
         monkeypatch.setattr(kf, "get_all_testable_pads_with_footprints", lambda board, selection=None: pairs)
         monkeypatch.setattr(kf, "extract_pad_info", lambda pad, footprint: pad)
-        monkeypatch.setattr(
-            kf, "get_edge", lambda board: sg.LinearRing([(0, 0), (10, 0), (10, 5), (0, 5)])
-        )
+        def get_edge(board) -> sg.LinearRing:
+            if edge is None:
+                raise AssertionError("no closed board outline")
+            return edge
+
+        monkeypatch.setattr(kf, "get_edge", get_edge)
         monkeypatch.setattr(kf, "get_grid_origin_mm", lambda board: grid_origin)
         monkeypatch.setattr(kf, "get_silkscreen_items", lambda board: list(silkscreen))
 
@@ -1325,9 +1334,11 @@ def write_with_silkscreen(
     pads=(("TP1", "SIG_A"),),
     grid_origin=(0.0, 0.0),
     board=None,
+    edge=None,
     **kwargs,
 ) -> SExpr:
-    fake_board(list(pads), grid_origin=grid_origin, silkscreen=items)
+    """Write a footprint; without `edge` the board has no outline to filter by."""
+    fake_board(list(pads), grid_origin=grid_origin, silkscreen=items, edge=edge)
     pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
     path = tmp_path / "dut.kicad_mod"
     gki.write_kicad_footprint(pins, "DUT", path, board, **kwargs)
@@ -1669,20 +1680,23 @@ def exclusion_board() -> tuple[SilkBoard, list[BoardShape | BoardText]]:
 def test_exclusion_drops_items_inside_or_crossing_and_counts_them() -> None:
     board, items = exclusion_board()
 
-    kept, dropped = kf.exclude_silkscreen_items(board, items, (EXCLUSION,), EXCLUSION_ORIGIN)
+    selection = kf.select_silkscreen_items(
+        board, items, None, (EXCLUSION,), EXCLUSION_ORIGIN
+    )
 
-    assert [item.id.value for item in kept] == ["outside", "corner"]
-    assert dropped == {BL.BL_F_SilkS: 1, BL.BL_B_SilkS: 1}
+    assert [item.id.value for item in selection.items] == ["outside", "corner"]
+    assert selection.excluded == {BL.BL_F_SilkS: 1, BL.BL_B_SilkS: 1}
+    assert selection.off_board == {}
     assert board.box_requests == [len(items)]
 
 
-def test_no_exclusion_areas_keep_everything_without_asking_for_boxes() -> None:
+def test_no_outline_and_no_exclusion_keep_everything_without_asking_for_boxes() -> None:
     board, items = exclusion_board()
 
-    kept, dropped = kf.exclude_silkscreen_items(board, items, (), EXCLUSION_ORIGIN)
+    selection = kf.select_silkscreen_items(board, items, None, (), EXCLUSION_ORIGIN)
 
-    assert kept == items
-    assert dropped == {}
+    assert selection.items == items
+    assert selection.excluded == {} and selection.off_board == {}
     assert board.box_requests == []
 
 
@@ -1690,9 +1704,11 @@ def test_items_without_a_box_are_kept_and_the_rest_still_line_up() -> None:
     board, items = exclusion_board()
     del board.boxes["inside"]
 
-    kept, _ = kf.exclude_silkscreen_items(board, items, (EXCLUSION,), EXCLUSION_ORIGIN)
+    selection = kf.select_silkscreen_items(
+        board, items, None, (EXCLUSION,), EXCLUSION_ORIGIN
+    )
 
-    assert [item.id.value for item in kept] == ["inside", "outside", "corner"]
+    assert [item.id.value for item in selection.items] == ["inside", "outside", "corner"]
 
 
 def test_footprint_writer_reports_items_dropped_per_layer(
@@ -1712,8 +1728,92 @@ def test_footprint_writer_reports_items_dropped_per_layer(
     out = capsys.readouterr().out
     assert "Silkscreen: 2 items copied" in out
     assert "dropped by exclusion areas: F.SilkS 1, B.SilkS 1" in out
+    assert "no usable board outline" in out
     assert len(silk(footprint, "fp_line")) == 2
     assert silk(footprint, "fp_text") == []
+
+
+# A board from (100, 10) to (140, 40) in board coordinates (y down); kf.get_edge
+# returns it with Y negated, plus the float noise arc endpoints carry.
+BOARD_EDGE = sg.LinearRing(
+    [(100.0, -10.0), (140.0000004, -10.0), (140.0, -40.0000003), (100.0, -40.0)]
+)
+
+
+def outline_board() -> tuple[SilkBoard, list[BoardShape | BoardText]]:
+    inside = with_id(segment(BL.BL_F_SilkS, (110.0, 20.0), (111.0, 20.0)), "inside")
+    straddling = with_id(text(BL.BL_B_SilkS, "J1", (140.0, 25.0)), "straddling")
+    far = with_id(segment(BL.BL_F_SilkS, (-100.0, -60.0), (-90.0, -60.0)), "far")
+    mirrored = with_id(segment(BL.BL_B_SilkS, (110.0, -20.0), (111.0, -20.0)), "mirrored")
+    boxes = {
+        "inside": box_mm(110.0, 20.0, 1.0, 0.1),
+        "straddling": box_mm(139.0, 24.5, 2.0, 1.0),
+        "far": box_mm(-100.0, -60.0, 10.0, 0.1),
+        # Where "inside" would be if Y were taken with the wrong sign.
+        "mirrored": box_mm(110.0, -20.0, 1.0, 0.1),
+    }
+    return SilkBoard(boxes=boxes), [inside, straddling, far, mirrored]
+
+
+def test_silkscreen_off_the_board_is_dropped_and_straddling_items_kept() -> None:
+    board, items = outline_board()
+
+    selection = kf.select_silkscreen_items(
+        board, items, kf.board_outline_polygon(BOARD_EDGE), (), (120.0, 25.0)
+    )
+
+    assert [item.id.value for item in selection.items] == ["inside", "straddling"]
+    assert selection.off_board == {BL.BL_F_SilkS: 1, BL.BL_B_SilkS: 1}
+    assert selection.excluded == {}
+
+
+def test_off_board_items_are_not_also_counted_as_excluded() -> None:
+    board, items = outline_board()
+    everything = ExclusionArea(position=(0.0, 0.0), size=(1000.0, 1000.0))
+
+    selection = kf.select_silkscreen_items(
+        board, items, kf.board_outline_polygon(BOARD_EDGE), (everything,), (0.0, 0.0)
+    )
+
+    assert selection.items == []
+    assert selection.off_board == {BL.BL_F_SilkS: 1, BL.BL_B_SilkS: 1}
+    assert selection.excluded == {BL.BL_F_SilkS: 1, BL.BL_B_SilkS: 1}
+
+
+def test_outline_polygon_snaps_float_noise() -> None:
+    polygon = kf.board_outline_polygon(BOARD_EDGE)
+
+    assert polygon is not None
+    assert polygon.bounds == (100.0, 10.0, 140.0, 40.0)
+
+
+def test_writer_drops_and_reports_off_board_silkscreen(fake_board, tmp_path, capsys) -> None:
+    board, items = outline_board()
+
+    footprint = write_with_silkscreen(
+        fake_board, tmp_path, items, grid_origin=(120.0, 25.0), board=board, edge=BOARD_EDGE
+    )
+
+    out = capsys.readouterr().out
+    assert "Silkscreen: 2 items copied; dropped off the board: F.SilkS 1, B.SilkS 1" in out
+    assert "no usable board outline" not in out
+    assert len(silk(footprint, "fp_line")) == 1
+    assert len(silk(footprint, "fp_text")) == 1
+
+
+def test_without_an_outline_nothing_is_dropped_and_a_warning_is_printed(
+    fake_board, tmp_path, capsys
+) -> None:
+    board, items = outline_board()
+
+    footprint = write_with_silkscreen(fake_board, tmp_path, items, board=board, edge=None)
+
+    out = capsys.readouterr().out
+    assert "Warning: no usable board outline; copying silkscreen on and off the board" in out
+    assert "Silkscreen: 4 items copied" in out
+    assert "dropped off the board" not in out
+    assert len(silk(footprint, "fp_line")) == 3
+    assert board.box_requests == []
 
 
 KICAD_CLI = shutil.which("kicad-cli") or "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"
@@ -1731,7 +1831,7 @@ def test_kicad_upgrade_round_trip_keeps_every_silkscreen_item(fake_board, tmp_pa
         knockout_text(),
         text(BL.BL_F_SilkS, 'quoted "x" (y)', (1.0, 2.0)),
     ]
-    fake_board([("TP1", "SIG_A")], silkscreen=items)
+    fake_board([("TP1", "SIG_A")], silkscreen=items, edge=None)
     pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
     library = tmp_path / "in.pretty"
     gki.write_kicad_footprint(

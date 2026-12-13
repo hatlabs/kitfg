@@ -76,8 +76,9 @@ power = "rail"
 # Footprint silkscreen and frame examples; uncomment and adapt them. Both
 # tables are optional, and without --pin-rules there is neither.
 #
-# The footprint always gets the board's F.SilkS and B.SilkS: board graphics
-# and text, and footprint graphics and visible text. Each [[silkscreen.exclude]]
+# The footprint always gets the board's F.SilkS and B.SilkS that touch the
+# board outline: board graphics and text, and footprint graphics and visible
+# text. Each [[silkscreen.exclude]]
 # rectangle drops every item whose bounding box touches it; the run prints how
 # many items each layer lost. position is the rectangle's centre and size its
 # [width, height], in mm from the board's grid origin with the board's axes

@@ -385,33 +385,65 @@ def get_bounding_boxes(
     return [board.get_item_bounding_box(item) for item in items]
 
 
-def exclude_silkscreen_items(
+OUTLINE_SNAP_MM = 0.001
+"""Grid the board outline is snapped to; arc endpoints carry float noise."""
+
+
+def board_outline_polygon(outline: sg.LinearRing) -> sg.Polygon | None:
+    """The board area in board mm (y down) from kf.get_edge's Y-negated ring.
+
+    None when the ring gives no valid area.
+    """
+    polygon = shapely.set_precision(
+        sg.Polygon([(x, -y) for x, y in outline.coords]), OUTLINE_SNAP_MM
+    )
+    if not isinstance(polygon, sg.Polygon) or polygon.is_empty or not polygon.is_valid:
+        return None
+    return polygon
+
+
+@dataclass(frozen=True)
+class SilkscreenSelection:
+    """The silkscreen items to copy, and how many each filter dropped per layer."""
+
+    items: list[SilkscreenItem]
+    off_board: Counter[BL.ValueType]
+    excluded: Counter[BL.ValueType]
+
+
+def select_silkscreen_items(
     board: kipy.board.Board,
     items: Sequence[SilkscreenItem],
+    outline: sg.Polygon | None,
     exclusions: Sequence[ExclusionArea],
     origin_mm: tuple[float, float],
-) -> tuple[list[SilkscreenItem], Counter[BL.ValueType]]:
-    """Drop items whose KiCad bounding box touches an exclusion area.
+) -> SilkscreenSelection:
+    """Drop items off the board, then items touching an exclusion area.
 
-    Returns the kept items and the number dropped per layer. Items KiCad
-    gives no box are kept.
+    Both tests use KiCad's bounding box. An item is off the board when its
+    box does not touch the outline, so items straddling the edge stay.
+    Without an outline nothing is off the board. Items KiCad gives no box
+    are kept.
     """
-    dropped: Counter[BL.ValueType] = Counter()
-    if not exclusions:
-        return list(items), dropped
+    selection = SilkscreenSelection([], Counter(), Counter())
+    if not items or (outline is None and not exclusions):
+        selection.items.extend(items)
+        return selection
 
     origin_x, origin_y = origin_mm
-    kept: list[SilkscreenItem] = []
     for item, box in zip(items, get_bounding_boxes(board, items), strict=True):
         if box is not None:
-            x0 = box.pos.x / 1e6 - origin_x
-            y0 = box.pos.y / 1e6 - origin_y
-            corners = (x0, y0, x0 + box.size.x / 1e6, y0 + box.size.y / 1e6)
-            if any(boxes_overlap(corners, area) for area in exclusions):
-                dropped[item.layer] += 1
+            x0, y0 = box.pos.x / 1e6, box.pos.y / 1e6
+            x1, y1 = x0 + box.size.x / 1e6, y0 + box.size.y / 1e6
+            if outline is not None and not outline.intersects(sg.box(x0, y0, x1, y1)):
+                selection.off_board[item.layer] += 1
                 continue
-        kept.append(item)
-    return kept, dropped
+            corners = (x0 - origin_x, y0 - origin_y, x1 - origin_x, y1 - origin_y)
+            if any(boxes_overlap(corners, area) for area in exclusions):
+                selection.excluded[item.layer] += 1
+                continue
+        selection.items.append(item)
+    return selection
 
 
 def get_annotation_positions(

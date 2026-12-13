@@ -2,12 +2,14 @@ import argparse
 import ast
 import pathlib
 import re
-from dataclasses import dataclass
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Dict, List, Set, Tuple
 
 import kipy
 import kipy.board_types as kbt
+import shapely.geometry as sg
 from kipy.board import Board
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 
@@ -543,6 +545,12 @@ def write_kipart_csv(
             csvfile.write(",".join(data_parts) + "\n")
 
 
+def layer_counts(counts: Counter[int]) -> str:
+    return ", ".join(
+        f"{km.LAYER_NAMES[layer]} {counts[layer]}" for layer in kf.SILKSCREEN_LAYERS
+    )
+
+
 def write_kicad_footprint(
     pins: List[PinData],
     symbol_name: str,
@@ -589,8 +597,13 @@ def write_kicad_footprint(
         ),
     ]
 
+    outline: sg.Polygon | None = None
     try:
         board_outline = kf.get_edge(board)
+    except Exception as e:
+        print(f"Warning: Could not extract board outline: {e}")
+    else:
+        outline = kf.board_outline_polygon(board_outline)
         outline_points = list(board_outline.coords)[:-1]  # drop the closing point
         for i, start_point in enumerate(outline_points):
             end_point = outline_points[(i + 1) % len(outline_points)]
@@ -606,19 +619,18 @@ def write_kicad_footprint(
                     km.node("layer", "F.Fab"),
                 )
             )
-    except Exception as e:
-        print(f"Warning: Could not extract board outline: {e}")
+    if outline is None:
+        print("Warning: no usable board outline; copying silkscreen on and off the board")
 
-    silkscreen, dropped = kf.exclude_silkscreen_items(
-        board, kf.get_silkscreen_items(board), exclusions, origin
+    selection = kf.select_silkscreen_items(
+        board, kf.get_silkscreen_items(board), outline, exclusions, origin
     )
+    silkscreen = selection.items
     report = f"  Silkscreen: {len(silkscreen)} items copied"
+    if outline is not None:
+        report += f"; dropped off the board: {layer_counts(selection.off_board)}"
     if exclusions:
-        counts = ", ".join(
-            f"{km.LAYER_NAMES[layer]} {dropped[layer]}"
-            for layer in kf.SILKSCREEN_LAYERS
-        )
-        report += f"; dropped by exclusion areas: {counts}"
+        report += f"; dropped by exclusion areas: {layer_counts(selection.excluded)}"
     print(report)
     writer = km.SilkscreenWriter(origin)
     for item in silkscreen:
