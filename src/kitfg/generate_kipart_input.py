@@ -17,6 +17,7 @@ from kitfg.pin_rules import (
     BUILTIN_PIN_RULES,
     NO_NET,
     ExclusionArea,
+    Frame,
     PinRules,
     PinRulesError,
     UnitMap,
@@ -550,11 +551,13 @@ def write_kicad_footprint(
     pad_drill: float = 1.0,
     pad_size: float = 1.6,
     exclusions: Sequence[ExclusionArea] = (),
+    frame: Frame | None = None,
 ):
     """Write the footprint: THT pads, the board outline on F.Fab and the silkscreen.
 
     Everything is placed relative to the board's grid origin, without mirroring.
-    Silkscreen items touching an exclusion area are left out.
+    Silkscreen items touching an exclusion area are left out. A frame adds an
+    Edge.Cuts outline, holes and fiducials, in footprint coordinates.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -635,6 +638,9 @@ def write_kicad_footprint(
                 km.node("layers", "*.Cu", "*.Mask"),
             )
         )
+
+    if frame is not None:
+        items.extend(km.frame_items(frame))
 
     km.write_footprint(output_path, symbol_name, items)
 
@@ -749,6 +755,7 @@ def main():
             args.pad_drill,
             args.pad_size,
             rules.silkscreen_exclusions,
+            rules.frame,
         )
 
         print("\nFiles created!")

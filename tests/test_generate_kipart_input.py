@@ -29,7 +29,11 @@ import kitfg.generate_kipart_input as gki
 import kitfg.kitfg as kf
 from kitfg.pin_rules import (
     BUILTIN_PIN_RULES,
+    BoardSide,
     ExclusionArea,
+    Fiducial,
+    Frame,
+    FrameHole,
     PinRule,
     PinRules,
     PinRulesError,
@@ -1730,7 +1734,9 @@ def test_kicad_upgrade_round_trip_keeps_every_silkscreen_item(fake_board, tmp_pa
     fake_board([("TP1", "SIG_A")], silkscreen=items)
     pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
     library = tmp_path / "in.pretty"
-    gki.write_kicad_footprint(pins, "DUT", library / "DUT.kicad_mod", board=None)
+    gki.write_kicad_footprint(
+        pins, "DUT", library / "DUT.kicad_mod", board=None, frame=JIG_FRAME
+    )
     upgraded = tmp_path / "out.pretty"
 
     subprocess.run(
@@ -1749,4 +1755,147 @@ def test_kicad_upgrade_round_trip_keeps_every_silkscreen_item(fake_board, tmp_pa
     assert child(font, "face") == ["face", "IBM Plex Sans Medm"]
     assert child(child(knockout, "effects"), "justify") == ["justify", "left", "bottom", "mirror"]
     assert [fill(item) for item in silk(after, "fp_circle")] == ["yes"]
-    assert [entry[1] for entry in children(after, "pad")] == ["1"]
+    assert sorted(entry[1] for entry in children(after, "pad")) == ["", "", "", "1"]
+    assert sorted(edge_cuts(after)) == sorted(edge_cuts(original))
+    assert len(edge_cuts(after)) == 8
+
+
+# --- Jig frame written into the footprint ---
+
+JIG_FRAME = Frame(
+    size=(260.0, 200.0),
+    corner_radius=3.0,
+    holes=(FrameHole(3.2, (-125.0, -95.0)), FrameHole(1.152, (115.0, 95.0))),
+    fiducials=(Fiducial(1.0, 2.0, BoardSide.FRONT, (-110.0, -95.0)),),
+)
+
+
+def write_with_frame(fake_board, tmp_path: Path, frame: Frame | None) -> SExpr:
+    return write_with_silkscreen(
+        fake_board, tmp_path, [], pads=(("TP1", "SIG_A"), ("TP2", "SIG_B")), frame=frame
+    )
+
+
+def edge_cuts(footprint: SExpr) -> list[tuple[str, tuple[tuple[float, float], ...]]]:
+    """Each Edge.Cuts item as (kind, its points), with start and end in sorted order."""
+    found = []
+    for head in ("fp_line", "fp_arc"):
+        for item in children(footprint, head):
+            if layer(item) == ["Edge.Cuts"]:
+                keys = ("start", "end") if head == "fp_line" else ("start", "mid", "end")
+                points = tuple(point(item, key) for key in keys)
+                # KiCad may reverse an item's direction when it saves it.
+                start, *mid, end = points
+                points = (min(start, end), *mid, max(start, end))
+                found.append((head, points))
+    return found
+
+
+def circle_center(a, b, c) -> tuple[float, float]:
+    (ax, ay), (bx, by), (cx, cy) = a, b, c
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    ux = ((ax**2 + ay**2) * (by - cy) + (bx**2 + by**2) * (cy - ay) + (cx**2 + cy**2) * (ay - by)) / d
+    uy = ((ax**2 + ay**2) * (cx - bx) + (bx**2 + by**2) * (ax - cx) + (cx**2 + cy**2) * (bx - ax)) / d
+    # The midpoint is written to 1 nm, so the centre comes out within a few nm.
+    return (round(ux, 3), round(uy, 3))
+
+
+def test_frame_outline_is_a_rounded_rectangle_on_edge_cuts(fake_board, tmp_path) -> None:
+    footprint = write_with_frame(fake_board, tmp_path, JIG_FRAME)
+
+    cuts = edge_cuts(footprint)
+    lines = sorted(points for kind, points in cuts if kind == "fp_line")
+    # The HALSER sandwich's 260 x 200 outline, around its centre.
+    assert lines == sorted(
+        [
+            ((-127.0, -100.0), (127.0, -100.0)),
+            ((-127.0, 100.0), (127.0, 100.0)),
+            ((-130.0, -97.0), (-130.0, 97.0)),
+            ((130.0, -97.0), (130.0, 97.0)),
+        ]
+    )
+    arcs = [points for kind, points in cuts if kind == "fp_arc"]
+    assert sorted(circle_center(*arc) for arc in arcs) == [
+        (-127.0, -97.0),
+        (-127.0, 97.0),
+        (127.0, -97.0),
+        (127.0, 97.0),
+    ]
+    line_ends = {end for line in lines for end in line}
+    arc_ends = {end for start, _, end in arcs} | {start for start, _, _ in arcs}
+    assert arc_ends == line_ends
+
+
+def test_frame_without_corner_radius_is_four_lines(fake_board, tmp_path) -> None:
+    footprint = write_with_frame(fake_board, tmp_path, Frame((10.0, 6.0), 0.0, (), ()))
+
+    assert sorted(points for _, points in edge_cuts(footprint)) == sorted(
+        [
+            ((-5.0, -3.0), (5.0, -3.0)),
+            ((-5.0, 3.0), (5.0, 3.0)),
+            ((-5.0, -3.0), (-5.0, 3.0)),
+            ((5.0, -3.0), (5.0, 3.0)),
+        ]
+    )
+
+
+def unnumbered_pads(footprint: SExpr) -> list[list[SExpr]]:
+    return [pad for pad in children(footprint, "pad") if pad[1] == ""]
+
+
+def test_frame_holes_are_unnumbered_npth_pads_with_their_drill(fake_board, tmp_path) -> None:
+    holes = tuple(
+        FrameHole(3.2, (x, y)) for x, y in ((-125.0, -95.0), (125.0, -95.0), (-125.0, 95.0), (125.0, 95.0))
+    )
+    footprint = write_with_frame(fake_board, tmp_path, Frame((260.0, 200.0), 3.0, holes, ()))
+
+    pads = unnumbered_pads(footprint)
+    assert [pad[2:4] for pad in pads] == [["np_thru_hole", "circle"]] * 4
+    assert [point(pad, "at") for pad in pads] == [hole.position for hole in holes]
+    assert {tuple(child(pad, "drill")) for pad in pads} == {("drill", "3.2")}
+    assert {tuple(child(pad, "size")) for pad in pads} == {("size", "3.2", "3.2")}
+    assert [pad[1] for pad in children(footprint, "pad") if pad[1]] == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    ("side", "layers"),
+    [(BoardSide.FRONT, ["F.Cu", "F.Mask"]), (BoardSide.BACK, ["B.Cu", "B.Mask"])],
+)
+def test_fiducial_is_copper_and_mask_only_with_its_mask_opening(
+    fake_board, tmp_path, side: BoardSide, layers: list[str]
+) -> None:
+    fiducial = Fiducial(1.0, 2.5, side, (-110.0, 95.0))
+    footprint = write_with_frame(
+        fake_board, tmp_path, Frame((260.0, 200.0), 3.0, (), (fiducial,))
+    )
+
+    (pad,) = unnumbered_pads(footprint)
+    assert pad[2:4] == ["smd", "circle"]
+    assert point(pad, "at") == (-110.0, 95.0)
+    assert child(pad, "size") == ["size", "1", "1"]
+    assert child(pad, "layers")[1:] == layers
+    assert child(pad, "solder_mask_margin") == ["solder_mask_margin", "0.75"]
+
+
+def test_without_frame_there_are_no_edge_cuts_and_no_extra_pads(fake_board, tmp_path) -> None:
+    footprint = write_with_frame(fake_board, tmp_path, None)
+
+    assert edge_cuts(footprint) == []
+    assert unnumbered_pads(footprint) == []
+    assert [pad[1] for pad in children(footprint, "pad")] == ["1", "2"]
+
+
+def test_main_writes_the_frame_from_the_rules_file(run_main, fake_board, tmp_path) -> None:
+    fake_board(MAIN_PADS)
+    rules_path = tmp_path / "rules.toml"
+    rules_path.write_text(
+        CUSTOM_RULES_TOML
+        + "[frame]\nsize = [260, 200]\ncorner_radius = 3\n"
+        + "[[frame.hole]]\ndiameter = 3.2\nposition = [-125, -95]\n"
+    )
+
+    assert run_main(str(tmp_path / "dut"), "--pin-rules", str(rules_path)) == 0
+
+    footprint = parse_sexpr((tmp_path / "dut.kicad_mod").read_text())
+    assert len(edge_cuts(footprint)) == 8
+    assert [point(pad, "at") for pad in unnumbered_pads(footprint)] == [(-125.0, -95.0)]

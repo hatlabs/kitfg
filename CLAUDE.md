@@ -29,8 +29,9 @@ generate-kipart-input output/dut --symbol-name "MyPCB"
 #   the footprint is anchored at the board's grid origin: set it (Place → Grid Origin,
 #   usually the board centre) before generating; the run prints the origin it used
 #   the footprint carries the board's F.SilkS and B.SilkS; [silkscreen] exclusion
-#   rectangles in the --pin-rules file leave items out (see example_pin_rules.toml);
-#   run the result through kicad-cli fp upgrade before committing it to a library
+#   rectangles in the --pin-rules file leave items out, and [frame] adds a jig
+#   outline, holes and fiducials (see example_pin_rules.toml); run the result through
+#   kicad-cli fp upgrade before committing it to a library
 #   --print-pins           print the extracted pins instead of writing files
 #   --pad-drill MM         footprint pad drill diameter (default 1.0)
 #   --pad-size MM          footprint pad copper diameter (default 1.6)
@@ -44,7 +45,8 @@ generate-kipart-input output/dut --symbol-name "MyPCB"
 #   --min-drill MM         leave out plated through-hole pads with a smaller drill
 #   --pin-rules FILE       TOML pin classification rules replacing the built-ins,
 #                          optionally with [[unit]] tables mapping sheets to units
-#                          and a pin_side putting every pin on one side;
+#                          a pin_side putting every pin on one side, and the
+#                          footprint's [silkscreen] exclusions and [frame];
 #                          copy example_pin_rules.toml and edit it; save the board
 #                          first, since unit sheet names come from the board file
 kipart output/dut.csv -o output/dut.kicad_sym
@@ -99,7 +101,7 @@ The codebase is organized into these modules:
   - `build_uuid_mappings()`: Without unit tables, names one unit per schematic footprint from the UUIDs of its sheet path (`Unit-0a:07`); footprints without a symbol share `Unit-root`
   - `assign_configured_units()`: With `[[unit]]` tables (and no `--single-unit`), sets each pin's unit after numbering: power-role pins to `power_unit` when set, others to the first unit matching the footprint's sheet name; unmatched sheets or footprints missing from the saved board raise `UnitAssignmentError`, which `main()` reports before writing files
   - `write_kipart_csv()`: Writes the multi-unit KiPart CSV with type and side from the given `PinRules` (its `pin_side`, when set, for every pin; `--single-unit` always puts pins on the left), optionally naming every power-role pin by its net and hiding repeated `power_in` power pins; with configured units, rows are grouped in unit-table order, because KiPart numbers units by first appearance
-  - `write_kicad_footprint()`: Writes THT pads, the board outline on F.Fab and the board's silkscreen, all placed relative to the board's grid origin (Place → Grid Origin; an unset grid origin is the page origin) with no mirroring, so every item keeps its source layer and lines up with the pads. Silkscreen items whose KiCad bounding box touches a `[silkscreen]` exclusion area are left out, and the run prints the count dropped per layer (there is no item listing). The CSV and `--print-pins` keep page coordinates
+  - `write_kicad_footprint()`: Writes THT pads, the board outline on F.Fab and the board's silkscreen, all placed relative to the board's grid origin (Place → Grid Origin; an unset grid origin is the page origin) with no mirroring, so every item keeps its source layer and lines up with the pads. Silkscreen items whose KiCad bounding box touches a `[silkscreen]` exclusion area are left out, and the run prints the count dropped per layer (there is no item listing). A `[frame]` adds `kicad_mod.frame_items()`: an Edge.Cuts rounded rectangle centred on the footprint origin (four lines, four arcs; a zero radius gives four lines), unnumbered NPTH pads for the holes and unnumbered SMD pads for the fiducials on that side's copper and mask, with the mask opening as `solder_mask_margin`. The CSV and `--print-pins` keep page coordinates
 
 ### `kicad_mod.py` (Footprint File Writer)
 - Writes the `.kicad_mod` itself as KiCad 9 format (`FORMAT_VERSION` 20241229) through a small s-expression writer: `Symbol` is a bare token, any other `str` is quoted and escaped. KicadModTree is not used, since its legacy `(module …)` output has no fill, text effects or knockout, and its strings are not escaped

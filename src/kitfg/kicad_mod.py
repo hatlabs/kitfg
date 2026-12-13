@@ -5,6 +5,7 @@ text effects, knockout and fill, which KicadModTree's legacy format cannot
 express.
 """
 
+import math
 import pathlib
 from collections.abc import Sequence
 
@@ -16,6 +17,8 @@ from kipy.proto.common.types.enums_pb2 import (
     StrokeLineStyle,
     VerticalAlignment,
 )
+
+from kitfg.pin_rules import BoardSide, Frame
 
 FORMAT_VERSION = 20241229
 """KiCad 9.0's footprint format, the oldest KiCad kitfg's kipy calls work with."""
@@ -114,6 +117,82 @@ def font_effects(size_mm: tuple[float, float], thickness_mm: float) -> list[SExp
 
 def stroke(width_mm: float, style: str = "solid") -> list[SExpr]:
     return node("stroke", node("width", width_mm), node("type", Symbol(style)))
+
+
+EDGE_CUTS_WIDTH_MM = 0.05
+"""KiCad's default board edge line width."""
+
+FIDUCIAL_LAYERS = {
+    BoardSide.FRONT: ("F.Cu", "F.Mask"),
+    BoardSide.BACK: ("B.Cu", "B.Mask"),
+}
+
+# Each corner as the signs of its x and y.
+CORNERS = ((-1, -1), (1, -1), (1, 1), (-1, 1))
+
+
+def frame_items(frame: Frame) -> list[list[SExpr]]:
+    """The frame's Edge.Cuts outline, holes and fiducials, centred on the origin."""
+    half_width, half_height = frame.size[0] / 2, frame.size[1] / 2
+    radius = frame.corner_radius
+    inner_x, inner_y = half_width - radius, half_height - radius
+    edge = node("layer", "Edge.Cuts")
+    line = stroke(EDGE_CUTS_WIDTH_MM)
+
+    sides = (
+        ((-inner_x, -half_height), (inner_x, -half_height)),
+        ((half_width, -inner_y), (half_width, inner_y)),
+        ((inner_x, half_height), (-inner_x, half_height)),
+        ((-half_width, inner_y), (-half_width, -inner_y)),
+    )
+    items = [
+        node("fp_line", xy("start", *start), xy("end", *end), line, edge)
+        for start, end in sides
+        if start != end
+    ]
+    if radius > 0:
+        diagonal = radius * math.cos(math.pi / 4)
+        for sx, sy in CORNERS:
+            cx, cy = sx * inner_x, sy * inner_y
+            items.append(
+                node(
+                    "fp_arc",
+                    xy("start", sx * half_width, cy),
+                    xy("mid", cx + sx * diagonal, cy + sy * diagonal),
+                    xy("end", cx, sy * half_height),
+                    line,
+                    edge,
+                )
+            )
+
+    for hole in frame.holes:
+        items.append(
+            node(
+                "pad",
+                "",
+                Symbol("np_thru_hole"),
+                Symbol("circle"),
+                xy("at", *hole.position),
+                node("size", hole.diameter, hole.diameter),
+                node("drill", hole.diameter),
+                node("layers", "*.Cu", "*.Mask"),
+            )
+        )
+    for fiducial in frame.fiducials:
+        copper = fiducial.copper_diameter
+        items.append(
+            node(
+                "pad",
+                "",
+                Symbol("smd"),
+                Symbol("circle"),
+                xy("at", *fiducial.position),
+                node("size", copper, copper),
+                node("layers", *FIDUCIAL_LAYERS[fiducial.side]),
+                node("solder_mask_margin", (fiducial.mask_diameter - copper) / 2),
+            )
+        )
+    return items
 
 
 class SilkscreenWriter:
