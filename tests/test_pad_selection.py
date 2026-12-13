@@ -88,7 +88,7 @@ def mixed_board() -> FakeBoard:
             make_footprint("R_0603", BL.BL_B_Cu, [smd("1", 60), smd("2", 62)]),
             make_footprint("MountingHole_3.2mm", BL.BL_F_Cu, [tht("1", 70, 3.2)]),
             make_footprint(
-                "TestFixture_Annotation", BL.BL_B_Cu, [tht("1", 80)], x_mm=30.5
+                "TestFixture_P75", BL.BL_B_Cu, [], x_mm=30.5
             ),
             PadlessFootprint(),
         ]
@@ -177,3 +177,30 @@ def test_non_plated_holes_are_never_selected(criteria):
     )
 
     assert selected(board, **criteria) == {("USB_C", "SH")}
+
+
+@pytest.mark.parametrize(
+    ("marker", "kept"),
+    [
+        ("TestFixture_PressurePin_3.0mm", True),
+        ("TestFixture_AlignmentPin_5.0mm", True),
+        ("TestFixture_PlateAlignmentPin_5.0mm", True),
+        ("TestFixture_TesterBoardMountPillar_10.0mm", True),
+        ("TestFixture_P75", False),
+        ("TestFixture_P100", False),
+        ("TestFixture_NoPin", False),
+    ],
+)
+def test_only_pad_annotating_markers_suppress_a_nearby_pad(marker: str, kept: bool):
+    # 0.92 mm apart, as HALMET's GND test point TP6 and its pressure pin marker.
+    board = FakeBoard(
+        [
+            make_footprint("TestPoint_Pad_Back", BL.BL_B_Cu, [smd("1", 0.0)]),
+            make_footprint(marker, BL.BL_F_Cu, [], x_mm=0.92),
+        ]
+    )
+
+    assert (("TestPoint_Pad_Back", "1") in selected(board)) is kept
+    test_pads = kf.get_test_point_smd_pads(board)  # type: ignore[arg-type]
+    unannotated = kf.get_unannotated(test_pads, kf.get_annotation_footprints(board))  # type: ignore[arg-type]
+    assert (len(unannotated) == 1) is kept

@@ -1,3 +1,4 @@
+import re
 from collections import Counter, defaultdict, namedtuple
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -25,6 +26,15 @@ PinInfo = namedtuple(
     "PinInfo",
     ["pad_name", "net_name", "clean_net_name", "position_mm", "pad_type", "sheet_path"],
 )
+
+
+PAD_ANNOTATION = re.compile(r"TestFixture_(P\d+|NoPin)$")
+"""Markers that annotate the pad under them; other TestFixture_ markers place
+fixture features (alignment pins, pressure pins, pillars) and leave pads alone."""
+
+
+def annotates_pad(footprint: kbt.FootprintInstance) -> bool:
+    return PAD_ANNOTATION.match(footprint.definition.id.name) is not None
 
 
 def get_annotation_footprints(board: kipy.board.Board) -> list[kbt.FootprintInstance]:
@@ -100,10 +110,11 @@ def get_unannotated(
     radius_mm=1.0,
 ) -> list[kbt.Pad]:
     """
-    Get all pads that don't have an annotation footprint within
+    Get all pads that don't have a pad-annotating marker within
     a radius of radius mm.
     """
     unannotated_pads: list[kbt.Pad] = []
+    annotation_footprints = [fp for fp in annotation_footprints if annotates_pad(fp)]
 
     for pad in pads:
         pad_pos_nm = pad.position
@@ -247,8 +258,10 @@ def get_all_testable_pads_with_footprints(
     """
     pad_footprint_pairs = []
 
-    # Get annotation footprints to filter out already annotated pads
-    annotation_footprints = get_annotation_footprints(board)
+    # Pads already annotated are left out.
+    annotation_footprints = [
+        fp for fp in get_annotation_footprints(board) if annotates_pad(fp)
+    ]
 
     # Get all footprints
     all_footprints = board.get_footprints()
@@ -266,7 +279,7 @@ def get_all_testable_pads_with_footprints(
         try:
             for pad in footprint.definition.pads:
                 if is_selected_pad(pad, footprint, selection):
-                    # Check if this pad is unannotated (not close to any TestFixture_ footprint)
+                    # Unannotated: no pad-annotating marker within 1 mm.
                     pad_pos_nm = pad.position
                     is_unannotated = True
                     for annotation in annotation_footprints:
