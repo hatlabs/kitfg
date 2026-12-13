@@ -3,18 +3,20 @@ import ast
 import pathlib
 import re
 from dataclasses import dataclass
+from collections.abc import Sequence
 from typing import Any, Dict, List, Set, Tuple
 
 import kipy
 import kipy.board_types as kbt
-from KicadModTree import *
 from kipy.board import Board
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 
+import kitfg.kicad_mod as km
 import kitfg.kitfg as kf
 from kitfg.pin_rules import (
     BUILTIN_PIN_RULES,
     NO_NET,
+    ExclusionArea,
     PinRules,
     PinRulesError,
     UnitMap,
@@ -34,6 +36,12 @@ NO_SHEET = "(no sheet)"
 
 POWER_PINS = "(power pins)"
 """Shown as the sheet of the power unit, which takes power pins from every sheet."""
+
+LABEL_OFFSET_MM = 3.0
+"""Distance of the reference and value labels above and below the origin."""
+LABEL_SIZE_MM = (1.0, 1.0)
+LABEL_THICKNESS_MM = 0.15
+FAB_OUTLINE_WIDTH_MM = 0.1
 
 
 class UnitAssignmentError(Exception):
@@ -541,70 +549,94 @@ def write_kicad_footprint(
     board: Board,
     pad_drill: float = 1.0,
     pad_size: float = 1.6,
+    exclusions: Sequence[ExclusionArea] = (),
 ):
-    """Write footprint data to a .kicad_mod file using KicadModTree."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    """Write the footprint: THT pads, the board outline on F.Fab and the silkscreen.
 
-    # Create footprint
-    footprint = Footprint(symbol_name)
-    footprint.setDescription(f"Test fixture footprint for {symbol_name}")
-    footprint.setTags("test fixture dut")
+    Everything is placed relative to the board's grid origin, without mirroring.
+    Silkscreen items touching an exclusion area are left out.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Footprint coordinates are relative to the board's grid origin, so the
     # designer chooses the anchor; an unset grid origin is the page origin.
-    origin_x, origin_y = kf.get_grid_origin_mm(board)
+    origin = kf.get_grid_origin_mm(board)
+    origin_x, origin_y = origin
     print(f"  Footprint origin (board grid origin): {origin_x:.2f}, {origin_y:.2f} mm")
 
-    # Extract board outline from Edge.Cuts layer
+    items: list[list[km.SExpr]] = [
+        km.node("descr", f"Test fixture footprint for {symbol_name}"),
+        km.node("tags", "test fixture dut"),
+        km.node("attr", km.Symbol("through_hole")),
+        km.node(
+            "property",
+            "Reference",
+            "REF**",
+            km.node("at", 0, -LABEL_OFFSET_MM, 0),
+            km.node("layer", "F.SilkS"),
+            km.font_effects(LABEL_SIZE_MM, LABEL_THICKNESS_MM),
+        ),
+        km.node(
+            "property",
+            "Value",
+            symbol_name,
+            km.node("at", 0, LABEL_OFFSET_MM, 0),
+            km.node("layer", "F.Fab"),
+            km.font_effects(LABEL_SIZE_MM, LABEL_THICKNESS_MM),
+        ),
+    ]
+
     try:
         board_outline = kf.get_edge(board)
-
-        # Convert shapely LinearRing to KicadModTree polygons
-        coords = list(board_outline.coords)
-
-        # Add board outline to F.Fab layer as line segments
-        if len(coords) > 2:
-            # Create line segments from outline coordinates
-            outline_points = coords[:-1]  # Remove duplicate last point
-            for i in range(len(outline_points)):
-                start_point = outline_points[i]
-                end_point = outline_points[(i + 1) % len(outline_points)]
-                # Invert Y coordinates for KiCad coordinate system
-                footprint.append(
-                    Line(
-                        start=[start_point[0] - origin_x, -start_point[1] - origin_y],
-                        end=[end_point[0] - origin_x, -end_point[1] - origin_y],
-                        layer="F.Fab",
-                        width=0.1,
-                    )
+        outline_points = list(board_outline.coords)[:-1]  # drop the closing point
+        for i, start_point in enumerate(outline_points):
+            end_point = outline_points[(i + 1) % len(outline_points)]
+            # breakneck returns Y negated.
+            items.append(
+                km.node(
+                    "fp_line",
+                    km.xy(
+                        "start", start_point[0] - origin_x, -start_point[1] - origin_y
+                    ),
+                    km.xy("end", end_point[0] - origin_x, -end_point[1] - origin_y),
+                    km.stroke(FAB_OUTLINE_WIDTH_MM),
+                    km.node("layer", "F.Fab"),
                 )
+            )
     except Exception as e:
         print(f"Warning: Could not extract board outline: {e}")
 
-    # Add reference and value text
-    footprint.append(Text(type="reference", text="REF**", at=[0, -3], layer="F.SilkS"))
-    footprint.append(Text(type="value", text=symbol_name, at=[0, 3], layer="F.Fab"))
+    silkscreen, dropped = kf.exclude_silkscreen_items(
+        board, kf.get_silkscreen_items(board), exclusions, origin
+    )
+    report = f"  Silkscreen: {len(silkscreen)} items copied"
+    if exclusions:
+        counts = ", ".join(
+            f"{km.LAYER_NAMES[layer]} {dropped[layer]}"
+            for layer in kf.SILKSCREEN_LAYERS
+        )
+        report += f"; dropped by exclusion areas: {counts}"
+    print(report)
+    writer = km.SilkscreenWriter(origin)
+    for item in silkscreen:
+        items.extend(writer.item(item))
 
     for pin in pins:
-        # Convert position from mm to KiCad units and create pad
         pos_x, pos_y = pin.position
-
-        pad = Pad(
-            number=pin.pin_number,
-            type=Pad.TYPE_THT,
-            shape=Pad.SHAPE_CIRCLE,
-            at=[pos_x - origin_x, pos_y - origin_y],
-            size=[pad_size, pad_size],
-            drill=pad_drill,
-            layers=Pad.LAYERS_THT,
+        items.append(
+            km.node(
+                "pad",
+                str(pin.pin_number),
+                km.Symbol("thru_hole"),
+                km.Symbol("circle"),
+                km.xy("at", pos_x - origin_x, pos_y - origin_y),
+                km.node("size", pad_size, pad_size),
+                km.node("drill", pad_drill),
+                km.node("layers", "*.Cu", "*.Mask"),
+            )
         )
 
-        footprint.append(pad)
-
-    # Write to file
-    file_handler = KicadFileHandler(footprint)
-    with open(output_path, "w") as f:
-        f.write(file_handler.serialize())
+    km.write_footprint(output_path, symbol_name, items)
 
 
 def print_pins(pins: List[PinData]):
@@ -710,7 +742,13 @@ def main():
             args.single_unit,
         )
         write_kicad_footprint(
-            pins, symbol_name, footprint_path, board, args.pad_drill, args.pad_size
+            pins,
+            symbol_name,
+            footprint_path,
+            board,
+            args.pad_drill,
+            args.pad_size,
+            rules.silkscreen_exclusions,
         )
 
         print("\nFiles created!")

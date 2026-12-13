@@ -28,6 +28,9 @@ kitfg example_config.toml output
 generate-kipart-input output/dut --symbol-name "MyPCB"
 #   the footprint is anchored at the board's grid origin: set it (Place → Grid Origin,
 #   usually the board centre) before generating; the run prints the origin it used
+#   the footprint carries the board's F.SilkS and B.SilkS; [silkscreen] exclusion
+#   rectangles in the --pin-rules file leave items out (see example_pin_rules.toml);
+#   run the result through kicad-cli fp upgrade before committing it to a library
 #   --print-pins           print the extracted pins instead of writing files
 #   --pad-drill MM         footprint pad drill diameter (default 1.0)
 #   --pad-size MM          footprint pad copper diameter (default 1.6)
@@ -96,7 +99,16 @@ The codebase is organized into these modules:
   - `build_uuid_mappings()`: Without unit tables, names one unit per schematic footprint from the UUIDs of its sheet path (`Unit-0a:07`); footprints without a symbol share `Unit-root`
   - `assign_configured_units()`: With `[[unit]]` tables (and no `--single-unit`), sets each pin's unit after numbering: power-role pins to `power_unit` when set, others to the first unit matching the footprint's sheet name; unmatched sheets or footprints missing from the saved board raise `UnitAssignmentError`, which `main()` reports before writing files
   - `write_kipart_csv()`: Writes the multi-unit KiPart CSV with type and side from the given `PinRules` (its `pin_side`, when set, for every pin; `--single-unit` always puts pins on the left), optionally naming every power-role pin by its net and hiding repeated `power_in` power pins; with configured units, rows are grouped in unit-table order, because KiPart numbers units by first appearance
-  - `write_kicad_footprint()`: Writes THT pads plus the board outline on F.Fab, placed relative to the board's grid origin (Place → Grid Origin; an unset grid origin is the page origin). The CSV and `--print-pins` keep page coordinates
+  - `write_kicad_footprint()`: Writes THT pads, the board outline on F.Fab and the board's silkscreen, all placed relative to the board's grid origin (Place → Grid Origin; an unset grid origin is the page origin) with no mirroring, so every item keeps its source layer and lines up with the pads. Silkscreen items whose KiCad bounding box touches a `[silkscreen]` exclusion area are left out, and the run prints the count dropped per layer (there is no item listing). The CSV and `--print-pins` keep page coordinates
+
+### `kicad_mod.py` (Footprint File Writer)
+- Writes the `.kicad_mod` itself as KiCad 9 format (`FORMAT_VERSION` 20241229) through a small s-expression writer: `Symbol` is a bare token, any other `str` is quoted and escaped. KicadModTree is not used, since its legacy `(module …)` output has no fill, text effects or knockout, and its strings are not escaped
+- `SilkscreenWriter` turns kipy board items into footprint items: segments, arcs, circles, rectangles, polygons (arcs in outlines kept) and Beziers with stroke width, stroke type, fill and layer; text as `fp_text user` with font face, size (height first, as KiCad writes it), thickness, bold, italic, justification, mirror, angle, knockout and keep-upright (`unlocked`). Not copied: text boxes (counted and reported), rectangle corner radii, text underline and line spacing, which kipy 0.4.0 does not expose or kitfg does not need
+- Check a change to the writer with `kicad-cli fp upgrade`: the round-trip test does this when kicad-cli is installed
+
+### Silkscreen collection (`kitfg.py`)
+- `get_silkscreen_items()`: F.SilkS and B.SilkS shapes and text from the board and from every footprint (graphics, free text and fields whose `Field.visible` is set). kipy gives footprint items in board coordinates. `${REFERENCE}` becomes the owning footprint's reference; other `${…}` variables go to `Board.expand_text_variables` in one call
+- `exclude_silkscreen_items()`: one `Board.get_item_bounding_box` call for all items (about 0.3 s for 1700 items), falling back to one call per item when kipy's list skips items without a box; such items are kept
 
 ### `pin_rules.py` (Pin Classification Rules)
 - `PinRules`: ordered `PinRule`s (regex `pattern`, KiPart `type`, optional `power` role `rail`/`ground`), plus optional `units` and `pin_side` (a `PinSide`, overriding every pin's derived side); `classify()` matches the net's last path segment with case-insensitive `re.search`, first match wins, and falls back to `passive` with no role; empty names, `NO_NET` pads and KiCad `unconnected-(…)` nets skip the rules and get the fallback

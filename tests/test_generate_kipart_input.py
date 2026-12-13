@@ -1,16 +1,35 @@
 import dataclasses
 import re
+import shutil
+import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
 import shapely.geometry as sg
+from kipy.board_types import (
+    BoardArc,
+    BoardBezier,
+    BoardCircle,
+    BoardPolygon,
+    BoardRectangle,
+    BoardSegment,
+    BoardShape,
+    BoardText,
+    Field,
+)
+from kipy.geometry import Box2, Vector2
+from kipy.proto.board.board_types_pb2 import BoardGraphicShape
+from kipy.proto.board.board_types_pb2 import BoardLayer as BL
+from kipy.proto.common.types.enums_pb2 import HorizontalAlignment, VerticalAlignment
 
 import kitfg.generate_kipart_input as gki
 import kitfg.kitfg as kf
 from kitfg.pin_rules import (
     BUILTIN_PIN_RULES,
+    ExclusionArea,
     PinRule,
     PinRules,
     PinRulesError,
@@ -53,8 +72,12 @@ def fake_board(monkeypatch: pytest.MonkeyPatch):
         pads: list[tuple[str, ...]],
         footprint=make_footprint,
         grid_origin: tuple[float, float] = (0.0, 0.0),
+        silkscreen: Sequence[BoardShape | BoardText] = (),
     ) -> None:
-        """Each pad is (reference, net, *extra); `footprint(reference, *extra)` makes its footprint."""
+        """Each pad is (reference, net, *extra); `footprint(reference, *extra)` makes its footprint.
+
+        `silkscreen` is what the board's silkscreen collection returns.
+        """
         pairs = [
             (make_pad(net, float(i)), footprint(ref, *extra))
             for i, (ref, net, *extra) in enumerate(pads)
@@ -65,6 +88,7 @@ def fake_board(monkeypatch: pytest.MonkeyPatch):
             kf, "get_edge", lambda board: sg.LinearRing([(0, 0), (10, 0), (10, 5), (0, 5)])
         )
         monkeypatch.setattr(kf, "get_grid_origin_mm", lambda board: grid_origin)
+        monkeypatch.setattr(kf, "get_silkscreen_items", lambda board: list(silkscreen))
 
     return install
 
@@ -88,7 +112,7 @@ def read_csv_rows(path: Path) -> list[list[str]]:
 
 
 def read_footprint_pads(path: Path) -> list[tuple[int, float, float]]:
-    pattern = r"\(pad (\d+) thru_hole circle \(at (\S+) (\S+)\)"
+    pattern = r"\(pad \"(\d+)\" thru_hole circle \(at (\S+) (\S+)\)"
     return [
         (int(number), float(x), float(y))
         for number, x, y in re.findall(pattern, path.read_text())
@@ -198,6 +222,16 @@ def test_single_unit_csv_puts_every_pin_left_in_one_unit_in_row_order(fake_board
     assert [row[1:3] + row[4:] for row in single_rows] == [
         row[1:3] + row[4:] for row in multi_rows
     ]
+
+
+def test_footprint_is_marked_through_hole(fake_board, tmp_path) -> None:
+    fake_board(NUMBERING_PADS)
+    pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
+    footprint_path = tmp_path / "dut.kicad_mod"
+
+    gki.write_kicad_footprint(pins, "DUT", footprint_path, board=None)
+
+    assert "\t(attr through_hole)\n" in footprint_path.read_text()
 
 
 def test_csv_pins_and_footprint_pads_come_from_one_pin_list(
@@ -1154,3 +1188,565 @@ def test_main_single_unit_ignores_pin_side_from_rules_file(
 
     assert status == 0
     assert [row[3] for row in read_csv_rows(tmp_path / "dut.csv")] == ["left"] * 5
+
+
+# --- Silkscreen copied into the footprint ---
+
+SExpr = str | list["SExpr"]
+
+SEXPR_TOKEN = re.compile(r'\(|\)|"(?:\\.|[^"\\])*"|[^\s()]+')
+SEXPR_ESCAPES = {"n": "\n", '"': '"', "\\": "\\"}
+
+
+def parse_sexpr(text: str) -> SExpr:
+    """Parse KiCad s-expression text; quoted strings come back unescaped."""
+    stack: list[list[SExpr]] = [[]]
+    for token in SEXPR_TOKEN.findall(text):
+        if token == "(":
+            stack.append([])
+        elif token == ")":
+            done = stack.pop()
+            stack[-1].append(done)
+        elif token.startswith('"'):
+            stack[-1].append(
+                re.sub(r"\\(.)", lambda m: SEXPR_ESCAPES[m.group(1)], token[1:-1])
+            )
+        else:
+            stack[-1].append(token)
+    (root,) = stack[0]
+    return root
+
+
+def children(node: SExpr, head: str) -> list[list[SExpr]]:
+    assert isinstance(node, list)
+    return [child for child in node if isinstance(child, list) and child[0] == head]
+
+
+def child(node: SExpr, head: str) -> list[SExpr]:
+    (found,) = children(node, head)
+    return found
+
+
+def point(node: SExpr, head: str) -> tuple[float, float]:
+    _, x, y = child(node, head)[:3]
+    assert isinstance(x, str) and isinstance(y, str)
+    return (float(x), float(y))
+
+
+def layer(node: SExpr) -> list[SExpr]:
+    return child(node, "layer")[1:]
+
+
+def stroke_width(node: SExpr) -> float:
+    (_, width) = child(child(node, "stroke"), "width")
+    assert isinstance(width, str)
+    return float(width)
+
+
+def fill(node: SExpr) -> str:
+    (_, value) = child(node, "fill")
+    assert isinstance(value, str)
+    return value
+
+
+def nm(x_mm: float, y_mm: float) -> Vector2:
+    return Vector2.from_xy_mm(x_mm, y_mm)
+
+
+def with_stroke(shape, layer_id: int, width_mm: float, filled: bool = False):
+    shape.layer = layer_id
+    shape.attributes.stroke.width = round(width_mm * 1e6)
+    shape.attributes.fill.filled = filled
+    return shape
+
+
+def segment(layer_id, start, end, width_mm=0.12) -> BoardSegment:
+    shape = BoardSegment()
+    shape.start, shape.end = nm(*start), nm(*end)
+    return with_stroke(shape, layer_id, width_mm)
+
+
+def circle(layer_id, center, radius_mm, width_mm=0.12, filled=False) -> BoardCircle:
+    shape = BoardCircle()
+    shape.center = nm(*center)
+    shape.radius_point = nm(center[0] + radius_mm, center[1])
+    return with_stroke(shape, layer_id, width_mm, filled)
+
+
+def arc(layer_id, start, mid, end, width_mm=0.12) -> BoardArc:
+    shape = BoardArc()
+    shape.start, shape.mid, shape.end = nm(*start), nm(*mid), nm(*end)
+    return with_stroke(shape, layer_id, width_mm)
+
+
+def rectangle(layer_id, top_left, bottom_right, width_mm=0.12, filled=False):
+    shape = BoardRectangle()
+    shape.top_left, shape.bottom_right = nm(*top_left), nm(*bottom_right)
+    return with_stroke(shape, layer_id, width_mm, filled)
+
+
+def bezier(layer_id, start, control1, control2, end, width_mm=0.12) -> BoardBezier:
+    shape = BoardBezier()
+    shape.start, shape.control1 = nm(*start), nm(*control1)
+    shape.control2, shape.end = nm(*control2), nm(*end)
+    return with_stroke(shape, layer_id, width_mm)
+
+
+def polygon(layer_id, points, width_mm=0.0, filled=True) -> BoardPolygon:
+    proto = BoardGraphicShape()
+    outline = proto.shape.polygon.polygons.add().outline
+    for x, y in points:
+        outline.nodes.add().point.CopyFrom(nm(x, y).proto)
+    outline.closed = True
+    return with_stroke(BoardPolygon(proto=proto), layer_id, width_mm, filled)
+
+
+def text(layer_id, value, position, size=(1.0, 1.0), thickness_mm=0.15) -> BoardText:
+    item = BoardText()
+    item.layer = layer_id
+    item.value = value
+    item.position = nm(*position)
+    item.attributes.size = nm(*size)
+    item.attributes.stroke_width = round(thickness_mm * 1e6)
+    item.attributes.horizontal_alignment = HorizontalAlignment.HA_CENTER
+    item.attributes.vertical_alignment = VerticalAlignment.VA_CENTER
+    item.attributes.keep_upright = True
+    return item
+
+
+def write_with_silkscreen(
+    fake_board,
+    tmp_path: Path,
+    items: Sequence[BoardShape | BoardText],
+    pads=(("TP1", "SIG_A"),),
+    grid_origin=(0.0, 0.0),
+    board=None,
+    **kwargs,
+) -> SExpr:
+    fake_board(list(pads), grid_origin=grid_origin, silkscreen=items)
+    pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
+    path = tmp_path / "dut.kicad_mod"
+    gki.write_kicad_footprint(pins, "DUT", path, board, **kwargs)
+    return parse_sexpr(path.read_text())
+
+
+def silk(footprint: SExpr, head: str) -> list[list[SExpr]]:
+    return [
+        item for item in children(footprint, head) if layer(item)[0].endswith(".SilkS")
+    ]
+
+
+def test_silkscreen_line_moves_by_the_grid_origin_and_keeps_its_width(
+    fake_board, tmp_path
+) -> None:
+    line = segment(BL.BL_F_SilkS, (10.0, 20.0), (15.5, 20.0), width_mm=0.15)
+
+    footprint = write_with_silkscreen(fake_board, tmp_path, [line], grid_origin=(3.0, 4.0))
+
+    (written,) = silk(footprint, "fp_line")
+    assert point(written, "start") == (7.0, 16.0)
+    assert point(written, "end") == (12.5, 16.0)
+    assert layer(written) == ["F.SilkS"]
+    assert stroke_width(written) == 0.15
+
+
+def test_back_silkscreen_stays_on_the_back_unmirrored(fake_board, tmp_path) -> None:
+    line = segment(BL.BL_B_SilkS, (1.0, 2.0), (4.0, -3.0))
+
+    footprint = write_with_silkscreen(fake_board, tmp_path, [line])
+
+    (written,) = silk(footprint, "fp_line")
+    assert layer(written) == ["B.SilkS"]
+    assert (point(written, "start"), point(written, "end")) == ((1.0, 2.0), (4.0, -3.0))
+
+
+def test_polygons_keep_their_points_and_fill(fake_board, tmp_path) -> None:
+    points = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0)]
+    items = [
+        polygon(BL.BL_F_SilkS, points, filled=True),
+        polygon(BL.BL_F_SilkS, points, width_mm=0.1, filled=False),
+    ]
+
+    footprint = write_with_silkscreen(fake_board, tmp_path, items, grid_origin=(1.0, 0.0))
+
+    filled, unfilled = silk(footprint, "fp_poly")
+    assert [fill(filled), fill(unfilled)] == ["yes", "no"]
+    xys = [tuple(float(v) for v in xy[1:]) for xy in children(child(filled, "pts"), "xy")]
+    assert xys == [(-1.0, 0.0), (1.0, 0.0), (1.0, 1.0)]
+    assert stroke_width(unfilled) == 0.1
+
+
+def test_rectangle_keeps_its_corners_and_fill(fake_board, tmp_path) -> None:
+    item = rectangle(BL.BL_B_SilkS, (1.0, 2.0), (5.0, 7.0), filled=True)
+
+    footprint = write_with_silkscreen(fake_board, tmp_path, [item])
+
+    (written,) = silk(footprint, "fp_rect")
+    assert (point(written, "start"), point(written, "end")) == ((1.0, 2.0), (5.0, 7.0))
+    assert fill(written) == "yes"
+    assert layer(written) == ["B.SilkS"]
+
+
+def test_arcs_circles_and_curves_keep_their_geometry(fake_board, tmp_path) -> None:
+    items = [
+        arc(BL.BL_F_SilkS, (0.0, 0.0), (1.0, 1.0), (2.0, 0.0)),
+        circle(BL.BL_F_SilkS, (5.0, 5.0), 1.5, filled=True),
+        bezier(BL.BL_B_SilkS, (0.0, 0.0), (1.0, 1.0), (2.0, 1.0), (3.0, 0.0)),
+    ]
+
+    footprint = write_with_silkscreen(fake_board, tmp_path, items, grid_origin=(1.0, 1.0))
+
+    (written_arc,) = silk(footprint, "fp_arc")
+    assert [point(written_arc, key) for key in ("start", "mid", "end")] == [
+        (-1.0, -1.0),
+        (0.0, 0.0),
+        (1.0, -1.0),
+    ]
+    (written_circle,) = silk(footprint, "fp_circle")
+    assert point(written_circle, "center") == (4.0, 4.0)
+    assert point(written_circle, "end") == (5.5, 4.0)
+    assert fill(written_circle) == "yes"
+    (curve,) = silk(footprint, "fp_curve")
+    xys = [tuple(float(v) for v in xy[1:]) for xy in children(child(curve, "pts"), "xy")]
+    assert xys == [(-1.0, -1.0), (0.0, 0.0), (1.0, 0.0), (2.0, -1.0)]
+    assert layer(curve) == ["B.SilkS"]
+
+
+def knockout_text() -> BoardText:
+    item = text(BL.BL_B_SilkS, "HALMET", (20.0, 30.0), size=(2.0, 2.5), thickness_mm=0.5)
+    item.proto.knockout = True
+    attributes = item.attributes
+    attributes.font_name = "IBM Plex Sans Medm"
+    attributes.bold = True
+    attributes.italic = True
+    attributes.mirrored = True
+    attributes.angle = 90.0
+    attributes.horizontal_alignment = HorizontalAlignment.HA_LEFT
+    attributes.vertical_alignment = VerticalAlignment.VA_BOTTOM
+    attributes.keep_upright = False
+    return item
+
+
+def test_knockout_text_keeps_its_effects(fake_board, tmp_path) -> None:
+    footprint = write_with_silkscreen(
+        fake_board, tmp_path, [knockout_text()], grid_origin=(10.0, 10.0)
+    )
+
+    (written,) = silk(footprint, "fp_text")
+    assert written[1:3] == ["user", "HALMET"]
+    assert child(written, "at")[1:] == ["10", "20", "90"]
+    assert layer(written) == ["B.SilkS", "knockout"]
+    assert children(written, "unlocked") == [["unlocked", "yes"]]
+    effects = child(written, "effects")
+    font = child(effects, "font")
+    assert child(font, "face") == ["face", "IBM Plex Sans Medm"]
+    # KiCad writes the height first.
+    assert child(font, "size") == ["size", "2.5", "2"]
+    assert child(font, "thickness") == ["thickness", "0.5"]
+    assert child(font, "bold") == ["bold", "yes"]
+    assert child(font, "italic") == ["italic", "yes"]
+    assert child(effects, "justify") == ["justify", "left", "bottom", "mirror"]
+
+
+def test_plain_text_gets_kicads_default_effects(fake_board, tmp_path) -> None:
+    footprint = write_with_silkscreen(
+        fake_board, tmp_path, [text(BL.BL_F_SilkS, "J1", (1.0, 2.0))]
+    )
+
+    (written,) = silk(footprint, "fp_text")
+    assert layer(written) == ["F.SilkS"]
+    assert children(written, "unlocked") == []
+    effects = child(written, "effects")
+    assert children(effects, "justify") == []
+    font = child(effects, "font")
+    assert [entry[0] for entry in font[1:]] == ["size", "thickness"]
+
+
+def test_text_with_quotes_newlines_and_parentheses_survives(fake_board, tmp_path) -> None:
+    value = 'IN "A" (5V)\\n2nd line\\\\'.replace("\\n", "\n").replace("\\\\", "\\")
+
+    footprint = write_with_silkscreen(
+        fake_board, tmp_path, [text(BL.BL_F_SilkS, value, (0.0, 0.0))]
+    )
+
+    (written,) = silk(footprint, "fp_text")
+    assert written[2] == value
+
+
+def test_silkscreen_dot_and_pad_at_one_board_point_coincide(fake_board, tmp_path) -> None:
+    # make_pad puts the first pad at (0, 0) and the second at (1, 2).
+    dot = circle(BL.BL_F_SilkS, (1.0, 2.0), 0.25, filled=True)
+
+    footprint = write_with_silkscreen(
+        fake_board,
+        tmp_path,
+        [dot],
+        pads=(("TP1", "SIG_A"), ("TP2", "SIG_B")),
+        grid_origin=(30.0, -40.0),
+    )
+
+    pads = {tuple(entry[1:2]): point(entry, "at") for entry in children(footprint, "pad")}
+    (written,) = silk(footprint, "fp_circle")
+    assert point(written, "center") == pads[("2",)] == (-29.0, 42.0)
+
+
+class SilkBoard:
+    """Stand-in for a kipy Board serving silkscreen items, boxes and variables."""
+
+    def __init__(
+        self,
+        shapes: Sequence[BoardShape] = (),
+        texts: Sequence[BoardText] = (),
+        footprints: Sequence[SimpleNamespace] = (),
+        boxes: dict[str, Box2] | None = None,
+        variables: dict[str, str] | None = None,
+    ) -> None:
+        self.shapes = list(shapes)
+        self.texts = list(texts)
+        self.footprints = list(footprints)
+        self.boxes = boxes or {}
+        self.variables = variables or {}
+        self.box_requests: list[int] = []
+
+    def get_shapes(self):
+        return self.shapes
+
+    def get_text(self):
+        return self.texts
+
+    def get_footprints(self):
+        return self.footprints
+
+    def get_item_bounding_box(self, items):
+        if not isinstance(items, list):
+            self.box_requests.append(1)
+            return self.boxes.get(items.id.value)
+        self.box_requests.append(len(items))
+        return [self.boxes[item.id.value] for item in items if item.id.value in self.boxes]
+
+    def expand_text_variables(self, values: list[str]) -> list[str]:
+        def expand(value: str) -> str:
+            for name, replacement in self.variables.items():
+                value = value.replace(f"${{{name}}}", replacement)
+            return value
+
+        return [expand(value) for value in values]
+
+
+def field(layer_id, value, position, visible=True, name="User") -> Field:
+    item = Field()
+    item.proto.name = name
+    item.text = text(layer_id, value, position)
+    item.visible = visible
+    return item
+
+
+def silk_footprint(reference: str, shapes=(), texts=()) -> SimpleNamespace:
+    return SimpleNamespace(
+        definition=SimpleNamespace(shapes=list(shapes)),
+        texts_and_fields=list(texts),
+        reference_field=field(BL.BL_F_Fab, reference, (0.0, 0.0), name="Reference"),
+    )
+
+
+def texts_of(items) -> list[str]:
+    return [item.value for item in items if isinstance(item, BoardText)]
+
+
+def test_reference_variable_becomes_the_footprints_reference() -> None:
+    board = SilkBoard(
+        footprints=[
+            silk_footprint(
+                "R5", texts=[text(BL.BL_F_SilkS, "${REFERENCE}", (1.0, 1.0))]
+            )
+        ]
+    )
+
+    assert texts_of(kf.get_silkscreen_items(board)) == ["R5"]
+
+
+def test_other_variables_are_expanded_by_the_board() -> None:
+    board = SilkBoard(
+        texts=[
+            text(BL.BL_F_SilkS, "v${REVISION}", (0.0, 0.0)),
+            text(BL.BL_B_SilkS, "plain", (0.0, 0.0)),
+        ],
+        footprints=[
+            silk_footprint(
+                "U1", texts=[text(BL.BL_B_SilkS, "${REFERENCE} ${REVISION}", (0.0, 0.0))]
+            )
+        ],
+        variables={"REVISION": "2.0.0"},
+    )
+
+    assert sorted(texts_of(kf.get_silkscreen_items(board))) == [
+        "U1 2.0.0",
+        "plain",
+        "v2.0.0",
+    ]
+
+
+def test_only_silkscreen_items_are_collected() -> None:
+    kept = [
+        segment(BL.BL_F_SilkS, (0.0, 0.0), (1.0, 0.0)),
+        segment(BL.BL_B_SilkS, (0.0, 0.0), (1.0, 0.0)),
+    ]
+    board = SilkBoard(
+        shapes=[
+            kept[0],
+            segment(BL.BL_F_Cu, (0.0, 0.0), (1.0, 0.0)),
+            segment(BL.BL_Edge_Cuts, (0.0, 0.0), (1.0, 0.0)),
+        ],
+        texts=[text(BL.BL_F_Fab, "fab", (0.0, 0.0)), text(BL.BL_F_SilkS, "silk", (0.0, 0.0))],
+        footprints=[
+            silk_footprint(
+                "U1",
+                shapes=[kept[1], segment(BL.BL_F_Fab, (0.0, 0.0), (1.0, 0.0))],
+                texts=[
+                    field(BL.BL_F_Fab, "U1", (0.0, 0.0), name="Reference"),
+                    text(BL.BL_B_Cu, "copper", (0.0, 0.0)),
+                ],
+            )
+        ],
+    )
+
+    items = kf.get_silkscreen_items(board)
+
+    assert [item for item in items if isinstance(item, BoardShape)] == kept
+    assert texts_of(items) == ["silk"]
+
+
+def test_hidden_fields_are_skipped_and_visible_ones_copied() -> None:
+    board = SilkBoard(
+        footprints=[
+            silk_footprint(
+                "C3",
+                texts=[
+                    field(BL.BL_F_SilkS, "C3", (0.0, 0.0), visible=True, name="Reference"),
+                    field(BL.BL_F_SilkS, "100n", (0.0, 1.0), visible=False, name="Value"),
+                ],
+            )
+        ]
+    )
+
+    assert texts_of(kf.get_silkscreen_items(board)) == ["C3"]
+
+
+def with_id(item, item_id: str):
+    item.proto.id.value = item_id
+    return item
+
+
+def box_mm(x_mm: float, y_mm: float, w_mm: float, h_mm: float) -> Box2:
+    return Box2.from_xywh(
+        round(x_mm * 1e6), round(y_mm * 1e6), round(w_mm * 1e6), round(h_mm * 1e6)
+    )
+
+
+# An exclusion area from (-10, -10) to (10, 10) around a grid origin at (100, 50).
+EXCLUSION = ExclusionArea(position=(0.0, 0.0), size=(20.0, 20.0))
+EXCLUSION_ORIGIN = (100.0, 50.0)
+
+
+def exclusion_board() -> tuple[SilkBoard, list[BoardShape | BoardText]]:
+    inside = with_id(segment(BL.BL_F_SilkS, (95.0, 45.0), (96.0, 45.0)), "inside")
+    crossing = with_id(text(BL.BL_B_SilkS, "J2", (110.0, 50.0)), "crossing")
+    outside = with_id(segment(BL.BL_F_SilkS, (120.0, 50.0), (121.0, 50.0)), "outside")
+    corner = with_id(segment(BL.BL_B_SilkS, (89.0, 39.0), (89.5, 39.5)), "corner")
+    boxes = {
+        "inside": box_mm(95.0, 45.0, 1.0, 0.1),
+        "crossing": box_mm(109.0, 49.0, 2.0, 1.0),
+        "outside": box_mm(120.0, 50.0, 1.0, 0.1),
+        "corner": box_mm(89.0, 39.0, 0.5, 0.5),
+    }
+    return SilkBoard(boxes=boxes), [inside, crossing, outside, corner]
+
+
+def test_exclusion_drops_items_inside_or_crossing_and_counts_them() -> None:
+    board, items = exclusion_board()
+
+    kept, dropped = kf.exclude_silkscreen_items(board, items, (EXCLUSION,), EXCLUSION_ORIGIN)
+
+    assert [item.id.value for item in kept] == ["outside", "corner"]
+    assert dropped == {BL.BL_F_SilkS: 1, BL.BL_B_SilkS: 1}
+    assert board.box_requests == [len(items)]
+
+
+def test_no_exclusion_areas_keep_everything_without_asking_for_boxes() -> None:
+    board, items = exclusion_board()
+
+    kept, dropped = kf.exclude_silkscreen_items(board, items, (), EXCLUSION_ORIGIN)
+
+    assert kept == items
+    assert dropped == {}
+    assert board.box_requests == []
+
+
+def test_items_without_a_box_are_kept_and_the_rest_still_line_up() -> None:
+    board, items = exclusion_board()
+    del board.boxes["inside"]
+
+    kept, _ = kf.exclude_silkscreen_items(board, items, (EXCLUSION,), EXCLUSION_ORIGIN)
+
+    assert [item.id.value for item in kept] == ["inside", "outside", "corner"]
+
+
+def test_footprint_writer_reports_items_dropped_per_layer(
+    fake_board, tmp_path, capsys
+) -> None:
+    board, items = exclusion_board()
+
+    footprint = write_with_silkscreen(
+        fake_board,
+        tmp_path,
+        items,
+        grid_origin=EXCLUSION_ORIGIN,
+        board=board,
+        exclusions=(EXCLUSION,),
+    )
+
+    out = capsys.readouterr().out
+    assert "Silkscreen: 2 items copied" in out
+    assert "dropped by exclusion areas: F.SilkS 1, B.SilkS 1" in out
+    assert len(silk(footprint, "fp_line")) == 2
+    assert silk(footprint, "fp_text") == []
+
+
+KICAD_CLI = shutil.which("kicad-cli") or "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"
+
+
+@pytest.mark.skipif(not Path(KICAD_CLI).exists(), reason="kicad-cli not installed")
+def test_kicad_upgrade_round_trip_keeps_every_silkscreen_item(fake_board, tmp_path) -> None:
+    items = [
+        segment(BL.BL_F_SilkS, (0.0, 0.0), (1.0, 0.0)),
+        arc(BL.BL_F_SilkS, (0.0, 0.0), (1.0, 1.0), (2.0, 0.0)),
+        circle(BL.BL_B_SilkS, (5.0, 5.0), 1.0, filled=True),
+        rectangle(BL.BL_B_SilkS, (1.0, 1.0), (3.0, 2.0)),
+        polygon(BL.BL_F_SilkS, [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0)]),
+        bezier(BL.BL_F_SilkS, (0.0, 0.0), (1.0, 1.0), (2.0, 1.0), (3.0, 0.0)),
+        knockout_text(),
+        text(BL.BL_F_SilkS, 'quoted "x" (y)', (1.0, 2.0)),
+    ]
+    fake_board([("TP1", "SIG_A")], silkscreen=items)
+    pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
+    library = tmp_path / "in.pretty"
+    gki.write_kicad_footprint(pins, "DUT", library / "DUT.kicad_mod", board=None)
+    upgraded = tmp_path / "out.pretty"
+
+    subprocess.run(
+        [KICAD_CLI, "fp", "upgrade", "--force", "-o", str(upgraded), str(library)],
+        check=True,
+        capture_output=True,
+    )
+
+    original = parse_sexpr((library / "DUT.kicad_mod").read_text())
+    after = parse_sexpr((upgraded / "DUT.kicad_mod").read_text())
+    for head in ("fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve", "fp_text"):
+        assert len(silk(after, head)) == len(silk(original, head)) > 0, head
+    knockout = next(t for t in silk(after, "fp_text") if t[2] == "HALMET")
+    assert layer(knockout) == ["B.SilkS", "knockout"]
+    font = child(child(knockout, "effects"), "font")
+    assert child(font, "face") == ["face", "IBM Plex Sans Medm"]
+    assert child(child(knockout, "effects"), "justify") == ["justify", "left", "bottom", "mirror"]
+    assert [fill(item) for item in silk(after, "fp_circle")] == ["yes"]
+    assert [entry[1] for entry in children(after, "pad")] == ["1"]
