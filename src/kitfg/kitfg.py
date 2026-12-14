@@ -555,21 +555,6 @@ def render_plates(
             plate_thicknesses[i],
         )
 
-    # Add tester board mounting holes
-    tester_board = config.tester_board
-    mount_pillar_type = tester_board.mount_pillar_type
-    mount_pillar_annotation = annotations[mount_pillar_type]
-    mount_pillar_locations = bd.Locations(
-        [(loc.x, loc.y) for loc in tester_board.mount_pillar_locations]
-    )
-    for i, plate in enumerate(plates):
-        plates[i] = apply_operation(
-            plate,
-            top_planes[i].location * mount_pillar_locations,
-            mount_pillar_annotation[i],
-            plate_thicknesses[i],
-        )
-
     # Process each footprint type
     for name, positions in annotation_positions.items():
         # Collect all location coordinates for this annotation
@@ -648,26 +633,6 @@ def apply_operation(plate, locations, operation, plate_thickness):
         )
 
     return plate
-
-
-def render_tester_board_mounts(config: kfc.Config) -> bd.Compound:
-    """
-    Render the tester board mounts.
-
-    The tester board mounts are cylinders with dimensions specified in the config.
-    """
-
-    part = bd.Part()
-    part += bd.Cylinder(
-        radius=config.tester_board.pillar_diameter_mm / 2,
-        height=config.tester_board.offset_mm,
-    )
-    part -= bd.Cylinder(
-        radius=config.tester_board.pillar_screw_hole_diameter_mm / 2,
-        height=config.tester_board.offset_mm,
-    )
-
-    return part
 
 
 def render_pressure_pin(

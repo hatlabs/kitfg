@@ -185,7 +185,6 @@ def test_non_plated_holes_are_never_selected(criteria):
         ("TestFixture_PressurePin_3.0mm", True, True),
         ("TestFixture_AlignmentPin_5.0mm", True, True),
         ("TestFixture_PlateAlignmentPin_5.0mm", True, True),
-        ("TestFixture_TesterBoardMountPillar_10.0mm", True, True),
         ("TestFixture_P75", True, False),
         ("TestFixture_P100", True, False),
         ("TestFixture_NoPin", False, False),

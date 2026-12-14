@@ -106,20 +106,11 @@ class PlateAlignmentPins(BaseModel):
     pressure_pin_screw_hole_diameter_mm: float
 
 
-class TesterBoard(BaseModel):
-    offset_mm: float
-    pillar_diameter_mm: float
-    pillar_screw_hole_diameter_mm: float
-    mount_pillar_type: str
-    mount_pillar_locations: List[Location]
-
-
 class Config(BaseModel):
     project: Project
     plate: Plate
     pcb: PCB
     plate_alignment_pins: PlateAlignmentPins
-    tester_board: TesterBoard
     annotations: dict[str, Annotation]
 
     @field_validator("annotations", mode="before")
