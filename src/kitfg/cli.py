@@ -58,8 +58,6 @@ def main():
         config.plate_alignment_pins.pressure_pin_screw_hole_diameter_mm,
     )
 
-    mount_pillar = kf.render_tester_board_mounts(config)
-
     args.output.mkdir(exist_ok=True)
     for i, plate in enumerate(plates):
         bd.export_step(
@@ -75,11 +73,6 @@ def main():
         long_pressure_pin,
         args.output
         / f"{config.project.name}_pressure_pin_{long_pressure_pin_length}mm.step",
-    )
-    bd.export_step(
-        mount_pillar,
-        args.output
-        / f"{config.project.name}_tester_board_mount_{config.tester_board.offset_mm}mm.step",
     )
 
 

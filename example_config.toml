@@ -20,18 +20,6 @@ plate_alignment_pin_type = "TestFixture_PlateAlignmentPin_5.0mm"
 pressure_pin_type = "TestFixture_PressurePin_3.0mm"
 pressure_pin_screw_hole_diameter_mm = 2.9
 
-[tester_board]
-offset_mm = 31.0
-pillar_diameter_mm = 12.0
-pillar_screw_hole_diameter_mm = 2.9
-mount_pillar_type = "TestFixture_TesterBoardMountPillar_10.0mm"
-mount_pillar_locations = [
-    { x_mm = -90.17, y_mm = -68.58 },
-    { x_mm =  90.17, y_mm = -68.58 },
-    { x_mm = -90.17, y_mm =  68.58 },
-    { x_mm =  90.17, y_mm =  68.58 },
-    ]
-
 [annotations]
 "TestFixture_NoPin" = [
     { type = "None" },
@@ -66,11 +54,6 @@ mount_pillar_locations = [
 "TestFixture_PlateAlignmentPin_5.0mm" = [
     { type = "SimpleHole", diameter_mm = 5.2 },
     { type = "SimpleHole", diameter_mm = 3.2 },
-    { type = "None" }
-]
-"TestFixture_TesterBoardMountPillar_10.0mm" = [
-    { type = "CounterboreHole", diameter_mm = 3.2, counterbore_diameter_mm = 6.0, counterbore_depth_mm = 4.0 },
-    { type = "None" },
     { type = "None" }
 ]
 "TestFixture_PlateB_MountingHole_3.5mm" = [

@@ -97,7 +97,7 @@ The codebase is organized into these modules:
 ### `config.py` (Configuration Management)
 - Pydantic models for type-safe configuration parsing
 - Handles TOML config files with complex nested structures
-- Key types: `Project`, `Plate`, `PCB`, `PlateAlignmentPins`, `TesterBoard`, `Annotation`
+- Key types: `Project`, `Plate`, `PCB`, `PlateAlignmentPins`, `Annotation`
 - Supports `SimpleHole` and `CounterboreHole` operations
 - `parse_annotations_table()` rejects any hole type but `SimpleHole`, `CounterboreHole` and `None`, a hole without a type and non-positive diameters; `load_config()` wraps `parse_config()` and raises `ConfigError` naming the file; `generate-kipart-input --fixture-config` uses it
 
@@ -108,7 +108,7 @@ The codebase is organized into these modules:
   - `get_test_point_smd_pads()` / `get_tht_pads()`: Finds test points and through-hole pads
   - `get_unannotated()`: Identifies pads without annotations for auto-annotation
   - `render_plates()`: Generates 3D plate models with holes and embossing
-  - `render_pressure_pin()` / `render_tester_board_mounts()`: Creates fixture components
+  - `render_pressure_pin()`: Creates the pressure pin model
 
 ### `generate_kipart_input.py` (DUT Symbol and Footprint Generation)
 - Entry point of `generate-kipart-input`: turns the open board into a KiPart CSV and a matching `.kicad_mod` footprint for a test-jig DUT part
@@ -166,7 +166,6 @@ The TOML configuration defines:
 - Plate dimensions and thicknesses (typically 3 plates: A, B, C)
 - PCB parameters (thickness, clearances)
 - Alignment pin and pressure pin specifications
-- Tester board mount locations
 - Annotation mappings (footprint types → hole operations per plate)
 
 ## Key Concepts
