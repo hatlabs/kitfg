@@ -281,7 +281,7 @@ def test_csv_pins_and_footprint_pads_come_from_one_pin_list(
 
 
 def read_footprint_outline(path: Path) -> list[tuple[float, float]]:
-    pattern = r"\(fp_line \(start (\S+) (\S+)\)"
+    pattern = r'\(fp_line \(start (\S+) (\S+)\).*\(layer "F\.Fab"\)'
     return [(float(x), float(y)) for x, y in re.findall(pattern, path.read_text())]
 
 
@@ -1839,6 +1839,10 @@ def outline_board() -> tuple[SilkBoard, list[BoardShape | BoardText]]:
     return SilkBoard(boxes=boxes), [inside, straddling, far, mirrored]
 
 
+SILK_OUTLINE_LINES = 2 * 4
+"""Lines a four-cornered board outline adds, on F.SilkS and B.SilkS together."""
+
+
 def test_silkscreen_off_the_board_is_dropped_and_straddling_items_kept() -> None:
     board, items = outline_board()
 
@@ -1881,7 +1885,7 @@ def test_writer_drops_and_reports_off_board_silkscreen(fake_board, tmp_path, cap
     out = capsys.readouterr().out
     assert "Silkscreen: 2 items copied; dropped off the board: F.SilkS 1, B.SilkS 1" in out
     assert "no usable board outline" not in out
-    assert len(silk(footprint, "fp_line")) == 1
+    assert len(silk(footprint, "fp_line")) == 1 + SILK_OUTLINE_LINES
     assert len(silk(footprint, "fp_text")) == 1
 
 
@@ -1898,6 +1902,40 @@ def test_without_an_outline_nothing_is_dropped_and_a_warning_is_printed(
     assert "dropped off the board" not in out
     assert len(silk(footprint, "fp_line")) == 3
     assert board.box_requests == []
+
+
+def outline_segments(footprint, layer_name: str) -> set[frozenset[tuple[float, float]]]:
+    return {
+        frozenset((point(line, "start"), point(line, "end")))
+        for line in children(footprint, "fp_line")
+        if layer(line) == [layer_name]
+    }
+
+
+def test_board_outline_is_drawn_on_fab_and_both_silkscreens(fake_board, tmp_path) -> None:
+    footprint = write_with_silkscreen(
+        fake_board, tmp_path, [], grid_origin=(120.0, 25.0), edge=BOARD_EDGE
+    )
+
+    corners = [(-20.0, -15.0), (20.0, -15.0), (20.0, 15.0), (-20.0, 15.0)]
+    expected = {frozenset((corners[i], corners[(i + 1) % 4])) for i in range(4)}
+    for layer_name in ("F.Fab", "F.SilkS", "B.SilkS"):
+        assert outline_segments(footprint, layer_name) == expected, layer_name
+    assert {stroke_width(line) for line in silk(footprint, "fp_line")} == {0.15}
+
+
+def test_framed_footprint_keeps_the_board_outline_off_the_silkscreen(
+    fake_board, tmp_path
+) -> None:
+    fake_board([("TP1", "SIG_A")], edge=BOARD_EDGE)
+    pins, _, _ = gki.extract_pcb_pins(None, BUILTIN_PIN_RULES)
+    path = tmp_path / "JIG.kicad_mod"
+
+    gki.write_kicad_footprint(pins, "JIG", path, board=None, frame=JIG_FRAME)
+
+    footprint = parse_sexpr(path.read_text())
+    assert len(outline_segments(footprint, "F.Fab")) == 4
+    assert silk(footprint, "fp_line") == []
 
 
 # A ring crossing itself, Y negated like kf.get_edge returns it.
@@ -1922,7 +1960,7 @@ def test_unusable_outline_is_still_drawn_but_drops_nothing(
     assert len(fab_lines) == 4
     assert "Warning: no usable board outline; copying silkscreen on and off the board" in out
     assert "dropped off the board" not in out
-    assert len(silk(footprint, "fp_line")) == 3
+    assert len(silk(footprint, "fp_line")) == 3 + SILK_OUTLINE_LINES
     assert board.box_requests == []
 
 
