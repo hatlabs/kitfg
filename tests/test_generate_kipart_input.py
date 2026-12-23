@@ -2396,6 +2396,14 @@ def test_example_config_loads_through_the_shared_annotation_parser() -> None:
     assert config.annotations["TestFixture_P75"].A.diameter_mm == 1.4
 
 
+def test_config_with_the_retired_tester_board_table_still_loads(tmp_path) -> None:
+    text = (REPO / "example_config.toml").read_text()
+    path = tmp_path / "config.toml"
+    path.write_text(text.replace("[annotations]\n", "[tester_board]\noffset_mm = 31.0\n\n[annotations]\n", 1))
+
+    assert parse_config(str(path)) == parse_config(str(REPO / "example_config.toml"))
+
+
 def test_full_config_rejects_a_misspelled_hole_type(tmp_path) -> None:
     text = (REPO / "example_config.toml").read_text()
     misspelled = text.replace('"TestFixture_NoPin" = [\n    { type = "None" }', '"TestFixture_NoPin" = [\n    { type = "SimpleHoles" }', 1)
