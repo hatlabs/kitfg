@@ -47,6 +47,7 @@ LABEL_OFFSET_MM = 3.0
 LABEL_SIZE_MM = (1.0, 1.0)
 LABEL_THICKNESS_MM = 0.15
 FAB_OUTLINE_WIDTH_MM = 0.1
+SILK_OUTLINE_WIDTH_MM = 0.15
 ALIGNMENT_PIN_PREFIX = "TestFixture_AlignmentPin_"
 DEFAULT_ALIGNMENT_HOLE_MM = 2.7
 """Without a fixture config, an alignment pin marker gets an M2.5 clearance
@@ -690,12 +691,13 @@ def write_kicad_footprint(
     holes: Sequence[MarkerHole] = (),
     drills: Mapping[int, float] | None = None,
 ):
-    """Write the footprint: THT pads, the board outline on F.Fab and the silkscreen.
+    """Write the footprint: THT pads, the board outline and the silkscreen.
 
     Everything is placed relative to the board's grid origin, without mirroring.
     Silkscreen items touching an exclusion area are left out. Each marker hole is an
     unplated hole. A frame adds an Edge.Cuts outline, holes and
-    fiducials, in footprint coordinates.
+    fiducials, in footprint coordinates. The board outline goes on F.Fab and, without
+    a frame, on both silkscreens: a framed footprint is the jig, not the DUT.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -727,6 +729,11 @@ def write_kicad_footprint(
         ),
     ]
 
+    outline_strokes = [("F.Fab", FAB_OUTLINE_WIDTH_MM)]
+    if frame is None:
+        outline_strokes += [
+            (layer, SILK_OUTLINE_WIDTH_MM) for layer in ("F.SilkS", "B.SilkS")
+        ]
     outline: sg.Polygon | None = None
     try:
         board_outline = kf.get_edge(board)
@@ -738,16 +745,17 @@ def write_kicad_footprint(
         for i, start_point in enumerate(outline_points):
             end_point = outline_points[(i + 1) % len(outline_points)]
             # breakneck returns Y negated.
-            items.append(
+            items.extend(
                 km.node(
                     "fp_line",
                     km.xy(
                         "start", start_point[0] - origin_x, -start_point[1] - origin_y
                     ),
                     km.xy("end", end_point[0] - origin_x, -end_point[1] - origin_y),
-                    km.stroke(FAB_OUTLINE_WIDTH_MM),
-                    km.node("layer", "F.Fab"),
+                    km.stroke(width),
+                    km.node("layer", layer),
                 )
+                for layer, width in outline_strokes
             )
     if outline is None:
         print("Warning: no usable board outline; copying silkscreen on and off the board")

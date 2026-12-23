@@ -234,7 +234,7 @@ The generated `.kicad_mod` footprint includes:
 - **Round THT pads**: `--pad-size` copper (default 1.6 mm), drilled at `--pad-drill` (default 1.0 mm) or, with `--fixture-config`, at the plate A hole (see [Sandwich holes from the fixture config](#sandwich-holes-from-the-fixture-config))
 - **Exact positioning**: Pads placed at the precise locations of testable pads from your PCB
 - **Pin numbering**: Matches the symbol pin numbering for consistency
-- **Board outline**: PCB outline from Edge.Cuts layer replicated on F.Fab layer for visual reference
+- **Board outline**: PCB outline from the Edge.Cuts layer on F.Fab, F.SilkS and B.SilkS, so a sandwich adapter shows where the DUT sits. A footprint with a `[frame]` is the jig itself and gets the outline on F.Fab only
 - **Silkscreen**: the board's F.SilkS and B.SilkS (board graphics and text, footprint graphics and visible text) on the same layers, so a sandwich adapter shows the DUT's markings. Silkscreen that lies entirely off the board outline is dropped
 - **Origin**: every item is placed relative to the board's grid origin, unmirrored, like the pads
 - **Fixture holes**: pad drills and unplated marker holes from the fixture config (see [Sandwich holes from the fixture config](#sandwich-holes-from-the-fixture-config))
